@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kitchen-scanner",
+  "main": "src/index.tsx",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public" },
+  // No database_id yet: the first `wrangler deploy` creates the database and writes the ID here.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "kitchen-scanner", "migrations_dir": "migrations" }
+  ],
+  // Retries lookups that failed because an outside service was down.
+  "triggers": { "crons": ["*/15 * * * *"] },
+  // Preview URLs would be extra addresses to protect, so they are off.
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "vars": {
+    // Cloudflare Access protects the pages. Until both are set, a deployed site refuses every page.
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
+    // Must match the redirect address in the Kroger developer app exactly.
+    "KROGER_REDIRECT_URI": ""
+  }
+}

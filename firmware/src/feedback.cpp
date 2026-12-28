@@ -1,0 +1,106 @@
+#include "feedback.h"
+
+#include <Adafruit_NeoPixel.h>
+#include <Arduino.h>
+
+#include "config.h"
+
+namespace feedback {
+namespace {
+
+struct Tone {
+  uint16_t hz;  // 0 is a gap
+  uint16_t ms;
+};
+
+Adafruit_NeoPixel lights(LIGHT_COUNT, PIN_LIGHTS, NEO_GRB + NEO_KHZ800);
+bool soundOn = true;
+Base base = Base::Connecting;
+uint32_t shown = 0xFFFFFFFF;
+uint32_t eventColor = 0;
+uint32_t eventStart = 0, eventLength = 0;
+
+Tone tones[3];
+int toneCount = 0, toneAt = 0;
+uint32_t toneStart = 0;
+
+constexpr uint32_t rgb(uint8_t r, uint8_t g, uint8_t b) {
+  return (uint32_t(r) << 16) | (uint32_t(g) << 8) | b;
+}
+
+void light(uint32_t color, uint32_t ms) {
+  eventColor = color;
+  eventStart = millis();
+  eventLength = ms;
+}
+
+void play(std::initializer_list<Tone> list) {
+  if (!soundOn) return;
+  toneCount = 0;
+  for (const Tone &t : list) tones[toneCount++] = t;
+  toneAt = 0;
+  toneStart = millis();
+  ledcWriteTone(PIN_BUZZER, tones[0].hz);
+}
+
+uint32_t baseColor() {
+  switch (base) {
+    case Base::Connecting: return rgb(10, 0, 14);
+    case Base::Ready: return rgb(6, 6, 6);
+    case Base::ItemSeen: return rgb(0, 0, 60);
+    case Base::Broken: return millis() / 500 % 2 ? rgb(60, 0, 0) : 0;
+  }
+  return 0;
+}
+
+}  // namespace
+
+void begin() {
+  lights.begin();
+  lights.clear();
+  lights.show();
+  ledcAttach(PIN_BUZZER, 2000, 10);
+  ledcWriteTone(PIN_BUZZER, 0);
+}
+
+void setSound(bool on) { soundOn = on; }
+void setBase(Base next) { base = next; }
+
+void show(Event event) {
+  switch (event) {
+    case Event::CodeRead:
+      light(rgb(0, 90, 0), 150);
+      play({{4000, 80}});
+      break;
+    case Event::PhotoTaken: light(rgb(0, 40, 90), 150); break;
+    case Event::Added: light(rgb(0, 70, 0), 2000); break;
+    case Event::Repeat: light(rgb(70, 70, 70), 200); break;
+    case Event::NeedsYou:
+      light(rgb(90, 45, 0), 2500);
+      play({{1200, 120}, {0, 80}, {1200, 120}});
+      break;
+    case Event::Saved: light(rgb(50, 0, 70), 2000); break;
+    case Event::Failed:
+      light(rgb(100, 0, 0), 3000);
+      play({{700, 600}});
+      break;
+  }
+}
+
+void update() {
+  const uint32_t now = millis();
+  if (toneAt < toneCount && now - toneStart >= tones[toneAt].ms) {
+    toneAt++;
+    toneStart = now;
+    ledcWriteTone(PIN_BUZZER, toneAt < toneCount ? tones[toneAt].hz : 0);
+  }
+  if (eventLength && now - eventStart >= eventLength) eventLength = 0;
+  const uint32_t color = eventLength ? eventColor : baseColor();
+  if (color != shown) {
+    shown = color;
+    lights.fill(color);
+    lights.show();
+  }
+}
+
+}  // namespace feedback

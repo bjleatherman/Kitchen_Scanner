@@ -1,0 +1,254 @@
+import type { Env } from "./env";
+
+// UNTESTED against the live service. Written from third-party copies of Kroger's docs.
+// The public API can search products and add to a cart. It cannot read the cart,
+// remove anything from it, or place an order.
+
+const API = "https://api.kroger.com/v1";
+const TIMEOUT_MS = 5000;
+
+export interface KrogerProduct {
+  id: string;
+  name: string;
+  brand: string | null;
+  size: string | null;
+  imageUrl: string | null;
+}
+
+/** Kroger was asked and could not answer. Trying again later is safe. */
+export class KrogerUnavailable extends Error {}
+
+export function krogerConfigured(env: Env): boolean {
+  return Boolean(env.KROGER_CLIENT_ID && env.KROGER_CLIENT_SECRET);
+}
+
+interface TokenReply {
+  access_token: string;
+  refresh_token?: string;
+  expires_in: number;
+}
+
+class TokenRefused extends Error {}
+
+async function requestToken(env: Env, form: Record<string, string>): Promise<TokenReply> {
+  let res: Response;
+  try {
+    res = await fetch(`${API}/connect/oauth2/token`, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${btoa(`${env.KROGER_CLIENT_ID}:${env.KROGER_CLIENT_SECRET}`)}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams(form).toString(),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch {
+    throw new KrogerUnavailable("Kroger sign-in did not respond");
+  }
+  if (res.status === 400 || res.status === 401) {
+    throw new TokenRefused(`Kroger refused the sign-in (${res.status})`);
+  }
+  if (!res.ok) throw new KrogerUnavailable(`Kroger sign-in error ${res.status}`);
+  return res.json<TokenReply>();
+}
+
+// ---- Product search: uses the app's own credentials, no shopper sign-in ----
+
+let appToken: { value: string; clientId: string; expiresAt: number } | null = null;
+
+async function getAppToken(env: Env): Promise<string> {
+  if (appToken && appToken.clientId === env.KROGER_CLIENT_ID && appToken.expiresAt > Date.now()) {
+    return appToken.value;
+  }
+  try {
+    const t = await requestToken(env, { grant_type: "client_credentials", scope: "product.compact" });
+    appToken = {
+      value: t.access_token,
+      clientId: env.KROGER_CLIENT_ID!,
+      expiresAt: Date.now() + (t.expires_in - 60) * 1000,
+    };
+    return t.access_token;
+  } catch (e) {
+    if (e instanceof TokenRefused) {
+      throw new KrogerUnavailable("Kroger refused the app's client ID or secret");
+    }
+    throw e;
+  }
+}
+
+interface RawProduct {
+  productId?: string;
+  upc?: string;
+  description?: string;
+  brand?: string;
+  items?: { size?: string }[];
+  images?: { perspective?: string; sizes?: { size?: string; url?: string }[] }[];
+}
+
+function toProduct(p: RawProduct): KrogerProduct | null {
+  const id = p.upc ?? p.productId;
+  if (!id || !p.description) return null;
+  const image = p.images?.find((i) => i.perspective === "front") ?? p.images?.[0];
+  const url = (image?.sizes?.find((s) => s.size === "medium") ?? image?.sizes?.[0])?.url;
+  return {
+    id,
+    name: p.description,
+    brand: p.brand ?? null,
+    size: p.items?.[0]?.size ?? null,
+    imageUrl: url?.startsWith("https://") ? url : null,
+  };
+}
+
+async function searchProducts(env: Env, params: Record<string, string>): Promise<KrogerProduct[]> {
+  const token = await getAppToken(env);
+  let res: Response;
+  try {
+    res = await fetch(`${API}/products?${new URLSearchParams(params)}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch {
+    throw new KrogerUnavailable("Kroger product search did not respond");
+  }
+  if (res.status === 404) return [];
+  if (!res.ok) {
+    if (res.status === 401) appToken = null;
+    throw new KrogerUnavailable(`Kroger product search error ${res.status}`);
+  }
+  const body = await res.json<{ data?: RawProduct[] }>();
+  return (body.data ?? []).map(toProduct).filter((p) => p !== null);
+}
+
+/** Returns the product only when Kroger's ID is exactly the one asked for. */
+export async function findExact(env: Env, id: string): Promise<KrogerProduct | null> {
+  const found = await searchProducts(env, { "filter.productId": id });
+  return found.find((p) => p.id === id) ?? null;
+}
+
+/** Fuzzy name search. A person must confirm the choice. */
+export async function searchByName(env: Env, term: string): Promise<KrogerProduct[]> {
+  // Kroger rejects long search terms; eight words is the limit reported by other projects.
+  const words = term.replace(/[^\p{L}\p{N}\s'&.-]/gu, " ").split(/\s+/).filter(Boolean).slice(0, 8);
+  if (words.join("").length < 3) return [];
+  return searchProducts(env, { "filter.term": words.join(" "), "filter.limit": "12" });
+}
+
+// ---- Shopper sign-in and cart ----
+
+export function authorizeUrl(env: Env, redirectUri: string, state: string): string {
+  return `${API}/connect/oauth2/authorize?${new URLSearchParams({
+    response_type: "code",
+    client_id: env.KROGER_CLIENT_ID ?? "",
+    redirect_uri: redirectUri,
+    scope: "cart.basic:write",
+    state,
+  })}`;
+}
+
+export async function finishSignIn(env: Env, code: string, redirectUri: string): Promise<void> {
+  const t = await requestToken(env, {
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: redirectUri,
+  });
+  if (!t.refresh_token) throw new Error("Kroger returned no refresh token");
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT OR REPLACE INTO kroger_auth
+       (id, access_token, refresh_token, expires_at, needs_reconnect, connected_at)
+     VALUES (1, ?, ?, ?, 0, ?)`,
+  )
+    .bind(t.access_token, t.refresh_token, now + t.expires_in * 1000, now)
+    .run();
+}
+
+interface AuthRow {
+  access_token: string;
+  refresh_token: string;
+  expires_at: number;
+  needs_reconnect: number;
+}
+
+const readAuth = (env: Env) =>
+  env.DB.prepare("SELECT * FROM kroger_auth WHERE id = 1").first<AuthRow>();
+
+/** Returns a working token, or null if the shopper has to sign in again. */
+async function getCartToken(env: Env, rejected?: string): Promise<string | null> {
+  const auth = await readAuth(env);
+  if (!auth || auth.needs_reconnect) return null;
+  if (auth.access_token !== rejected && auth.expires_at > Date.now() + 60_000) {
+    return auth.access_token;
+  }
+  try {
+    const t = await requestToken(env, {
+      grant_type: "refresh_token",
+      refresh_token: auth.refresh_token,
+    });
+    // Kroger may hand out a new refresh token each time, so always keep the latest.
+    await env.DB.prepare(
+      `UPDATE kroger_auth SET access_token = ?, refresh_token = ?, expires_at = ?
+       WHERE id = 1 AND refresh_token = ?`,
+    )
+      .bind(
+        t.access_token,
+        t.refresh_token ?? auth.refresh_token,
+        Date.now() + t.expires_in * 1000,
+        auth.refresh_token,
+      )
+      .run();
+    return t.access_token;
+  } catch (e) {
+    if (!(e instanceof TokenRefused)) throw e;
+    // Another request may have refreshed at the same moment and used up the old token.
+    const latest = await readAuth(env);
+    if (latest && latest.refresh_token !== auth.refresh_token) return latest.access_token;
+    await env.DB.prepare(
+      "UPDATE kroger_auth SET needs_reconnect = 1 WHERE id = 1 AND refresh_token = ?",
+    )
+      .bind(auth.refresh_token)
+      .run();
+    return null;
+  }
+}
+
+export type CartResult =
+  | { status: "added" }
+  | { status: "failed"; detail: string }
+  /** No clear answer, so the item may be in the cart. Never retry this automatically. */
+  | { status: "check_cart"; detail: string };
+
+export async function addToCart(env: Env, productId: string, quantity: number): Promise<CartResult> {
+  if (!krogerConfigured(env)) return { status: "failed", detail: "Kroger is not set up yet" };
+
+  let rejected: string | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let token: string | null;
+    try {
+      token = await getCartToken(env, rejected);
+    } catch (e) {
+      // Nothing was sent to the cart yet, so this is a definite failure.
+      return { status: "failed", detail: e instanceof Error ? e.message : "Kroger sign-in failed" };
+    }
+    if (!token) return { status: "failed", detail: "Connect Kroger on the Settings page" };
+
+    let res: Response;
+    try {
+      res = await fetch(`${API}/cart/add`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ items: [{ upc: productId, quantity, modality: "PICKUP" }] }),
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      return { status: "check_cart", detail: "Kroger did not answer" };
+    }
+    if (res.ok) return { status: "added" };
+    if (res.status === 401 && attempt === 0) {
+      rejected = token;
+      continue;
+    }
+    if (res.status >= 500) return { status: "check_cart", detail: `Kroger error ${res.status}` };
+    return { status: "failed", detail: `Kroger refused the item (${res.status})` };
+  }
+  return { status: "failed", detail: "Kroger refused the sign-in" };
+}

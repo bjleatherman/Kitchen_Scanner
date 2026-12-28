@@ -1,0 +1,34 @@
+# Barcode cases that the board (C++) and the site (TypeScript) must both agree on.
+# raw text from the scanner <TAB> standard barcode, or "-" if it must be ignored
+# UPC-A, 12 digits
+011110417008	0011110417008
+042100005264	0042100005264
+# UPC-A with a wrong check digit
+011110417009	-
+# EAN-13
+9506000134352	9506000134352
+9506000134353	-
+# UPC-E, 8 digits: last data digit 0-2, 3, 4 and 5-9 each expand differently
+04252614	0042100005264
+01234133	0012300000413
+01234543	0012340000053
+01234565	0012345000065
+# EAN-8 is also 8 digits, but does not start with 0 or 1
+96385074	0000096385074
+96385075	-
+# ITF-14 case code: the leading digit is real, so it stays 14 digits
+10012345000062	10012345000062
+# 14 digits with a leading zero is an ordinary barcode
+00011110417008	0011110417008
+# GS1 QR codes carry the barcode after /01/ in a web address
+https://example.com/01/09506000134352	9506000134352
+https://example.com/01/00011110417008/10/ABC?17=271231	0011110417008
+https://example.com/01/09506000134353	-
+# GS1 DataMatrix element strings
+(01)09506000134352(17)271231	9506000134352
+0109506000134352	9506000134352
+# Ordinary marketing QR codes and noise
+https://example.com/recipes	-
+https://example.com/01/recipes	-
+HELLO	-
+12345	-

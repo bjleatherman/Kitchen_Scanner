@@ -1,0 +1,12 @@
+# Copy to .dev.vars for local work. .dev.vars is ignored by git.
+
+# Skips the login, and only works on localhost.
+DEV_NO_LOGIN=true
+
+# The board sends this. Make one with: openssl rand -hex 32
+DEVICE_TOKEN=
+
+# From your app on developer.kroger.com. The site runs without them; Kroger is just skipped.
+KROGER_CLIENT_ID=
+KROGER_CLIENT_SECRET=
+KROGER_REDIRECT_URI=http://localhost:8787/kroger/callback
