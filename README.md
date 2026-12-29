@@ -4,7 +4,7 @@ A scanner that sits over the trash can. Hold up something you've used up, it bee
 
 Anyone with a Google account can sign up. Each household has its own scanners, scans, lists and Kroger connection, and can invite more people to share them.
 
-**Status: scaffold.** The site and the board's scan rules pass their automated tests, and the firmware compiles. Nothing has run on the real board, or talked to the real Kroger or Google yet. See [what still needs checking](docs/to-verify.md).
+**Status: early.** The site is live, and signing in with Google and connecting Kroger work. No scan has reached a real Kroger cart yet, and the firmware compiles but hasn't run on the real board. See [what still needs checking](docs/to-verify.md).
 
 | Folder | What it is |
 | --- | --- |

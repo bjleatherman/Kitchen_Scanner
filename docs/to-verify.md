@@ -1,6 +1,6 @@
 # Things to verify
 
-None of this could be tested while writing the scaffold.
+None of the unchecked items have been tested yet.
 
 ## Kroger
 
@@ -8,13 +8,14 @@ The code follows third-party copies of Kroger's documentation.
 
 - [ ] The ID rule: barcode without its check digit, padded to 13. Look up about 20 real packages (`krogerId` in `site/src/barcode.ts`).
 - [ ] One add appears in the cart, as pickup (`addToCart` in `site/src/kroger.ts`).
-- [ ] The Connect button gets through Kroger's sign-in. If the browser blocks the redirect, add the blocked address to `formAction` in `site/src/index.tsx`.
+- [x] The Connect button gets through Kroger's sign-in. If the browser blocks the redirect, add the blocked address to `formAction` in `site/src/index.tsx`.
 - [ ] The sign-in still works after 30 minutes, and after a few weeks.
 - [ ] Kroger's terms allow saving product names and sizes.
 
 ## Google sign-in
 
-- [ ] Signing in works on the live site, and with a second Google account that isn't yours.
+- [x] Signing in works on the live site.
+- [ ] Signing in works with a second Google account that isn't yours.
 
 ## Backup databases
 

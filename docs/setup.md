@@ -102,7 +102,7 @@ Pins are set in `firmware/include/config.h`.
 
 GitHub Actions runs the site tests and firmware builds on every pull request. When a change reaches `main`, Cloudflare's Workers Builds tests the site again and deploys it. It doesn't wait for GitHub Actions, so the build command below is what stops a broken site from going live.
 
-In the Cloudflare dashboard, open **Workers & Pages**, `kitchen-scanner`, **Settings**, **Builds**, and connect this repository:
+In the Cloudflare dashboard, open **Workers & Pages**, `kitchen-scanner`, **Settings**, **Builds**, and connect this repository. If the page says the project is disconnected from your Git account, choose **Manage** and give Cloudflare's GitHub app access to the repository. Until then, merges don't deploy.
 
 | Setting | Value |
 | --- | --- |
