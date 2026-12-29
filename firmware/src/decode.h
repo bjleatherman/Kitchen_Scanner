@@ -26,6 +26,10 @@ Read stripes(const uint8_t *gray, int width, int height);
 // bars, so it needs to know if they run up and down or sideways. Tilt it copes with: 5 degrees.
 Read stripesInGrain(const uint8_t *gray, int width, int height, bool sideways);
 
+// UPC-A only, when it is too blurred for the others: works out which code, blurred, would look like
+// this. Slow, so call it last. Gives up once `outOfTime` says so.
+Read stripesInBlur(const uint8_t *gray, int width, int height, bool sideways, bool (*outOfTime)() = nullptr);
+
 // GS1 QR codes and GS1 DataMatrix, the 2D codes that are replacing UPC. Other QR codes are skipped.
 Read squares(const uint8_t *gray, int width, int height, int rowBytes);
 

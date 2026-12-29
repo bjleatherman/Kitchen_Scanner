@@ -20,7 +20,7 @@ constexpr int STRIP_BYTES = MAX_WIDTH * 16 * 2;  // the decoder hands over 8 or 
 uint8_t *gray, *half, *strip;
 int width = 0, height = 0;
 QueueHandle_t reads;
-std::atomic<uint32_t> taken{0}, pictures{0}, lastMs{0}, unpackMs{0}, stripesMs{0}, sharpness{0};
+std::atomic<uint32_t> taken{0}, pictures{0}, lastMs{0}, unpackMs{0}, stripesMs{0}, blurMs{0}, sharpness{0};
 
 // Unpacks the camera's JPEG, keeping only the brightness.
 bool unpack(uint8_t *jpeg, size_t size) {
@@ -87,7 +87,7 @@ void halve() {
   }
 }
 
-decode::Read search(uint32_t turn) {
+decode::Read searchSharp(uint32_t turn) {
   const uint32_t start = millis();
   decode::Read read = decode::stripes(gray, width, height);
   if (read.gtin.empty()) read = decode::stripesInGrain(gray, width, height, false);
@@ -100,6 +100,20 @@ decode::Read search(uint32_t turn) {
   if (turn % 2) return decode::squares(gray + (h / 2) * width + w / 2, w, h, width);
   halve();
   return decode::squares(half, w, h, w);
+}
+
+// Keeps a hard picture from holding up the next one.
+constexpr uint32_t BLUR_LIMIT_MS = 1500;
+uint32_t blurStart = 0;
+bool blurOver() { return millis() - blurStart > BLUR_LIMIT_MS; }
+
+decode::Read search(uint32_t turn) {
+  decode::Read read = searchSharp(turn);
+  blurStart = millis();
+  if (read.gtin.empty()) read = decode::stripesInBlur(gray, width, height, false, blurOver);
+  if (read.gtin.empty() && !blurOver()) read = decode::stripesInBlur(gray, width, height, true, blurOver);
+  blurMs = millis() - blurStart;
+  return read;
 }
 
 void run(void *) {
@@ -150,7 +164,7 @@ bool begin() {
 }
 
 bool next(Read &read) { return xQueueReceive(reads, &read, 0) == pdTRUE; }
-Status status() { return {taken, pictures, lastMs, unpackMs, stripesMs, sharpness}; }
+Status status() { return {taken, pictures, lastMs, unpackMs, stripesMs, blurMs, sharpness}; }
 
 }  // namespace camera_reader
 #endif

@@ -13,7 +13,7 @@ DECODE_FLAGS = -std=c++20 -O2 -DCAMERA_READER -DZXING_INTERNAL -Izxing -isystem 
 
 .PHONY: test-decode
 test-decode: $(ZXING_OBJECTS)
-	$(CXX) $(DECODE_FLAGS) -Wall -Wextra -Werror test/test_decode.cpp src/decode.cpp lib/core/src/barcode.cpp \
+	$(CXX) $(DECODE_FLAGS) -Wall -Wextra -Werror test/test_decode.cpp src/decode.cpp src/blurry.cpp lib/core/src/barcode.cpp \
 	  zxing/no_film_edge.cpp $(ZXING_OBJECTS) -o .pio/test_decode
 	./.pio/test_decode
 

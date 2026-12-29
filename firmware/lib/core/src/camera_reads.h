@@ -24,9 +24,9 @@ class CameraReads {
   int distance(uint64_t now) const { return seen_ && now - seenAt_ <= GONE_AFTER_MS ? 0 : ScanGate::NOTHING; }
 
  private:
-  // Generous, because a picture can take most of a second to search and a hand is never still.
-  static constexpr uint64_t AGREE_WITHIN_MS = 3000;
-  static constexpr uint64_t GONE_AFTER_MS = 2500;
+  // Generous, because a picture can take two seconds to search and a hand is never still.
+  static constexpr uint64_t AGREE_WITHIN_MS = 5000;
+  static constexpr uint64_t GONE_AFTER_MS = 3500;
 
   std::string last_;
   uint64_t lastAt_ = 0;

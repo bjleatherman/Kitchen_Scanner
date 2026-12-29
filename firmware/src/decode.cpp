@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "barcode.h"
+#include "blurry.h"
 
 namespace decode {
 namespace {
@@ -25,7 +26,7 @@ ZXing::ReaderOptions common() {
   return ZXing::ReaderOptions().setTryDownscale(false).setTryInvert(false);
 }
 
-constexpr int STEP = 8;  // pixels between lines. Each line averages twice this many.
+constexpr int STEP = blurry::Strips::STEP;  // pixels between lines. Each line averages twice this many.
 constexpr int NEAR = 40;  // pixels each side that set the cut-off between black and white
 
 // Turns a line of sums into black and white, sharpening the edges first. Each pixel is judged
@@ -43,33 +44,40 @@ void blackAndWhite(const int *line, int length, uint8_t *out) {
   }
 }
 
+blurry::Strips sumStrips(const uint8_t *gray, int width, int height, bool sideways) {
+  blurry::Strips strips;
+  strips.length = sideways ? height : width;
+  strips.count = (sideways ? width : height) / STEP;
+  strips.sums.resize(strips.count * strips.length);
+  for (int y = 0; y < (sideways ? height : strips.count * STEP); y++) {
+    const uint8_t *row = gray + y * width;
+    if (sideways) {
+      for (int s = 0; s < strips.count; s++) {
+        int sum = 0;
+        for (int i = 0; i < STEP; i++) sum += row[s * STEP + i];
+        strips.sums[s * strips.length + y] = sum;
+      }
+    } else {
+      uint16_t *to = &strips.sums[y / STEP * strips.length];
+      for (int x = 0; x < width; x++) to[x] += row[x];
+    }
+  }
+  return strips;
+}
+
 }  // namespace
 
 Read stripesInGrain(const uint8_t *gray, int width, int height, bool sideways) {
   // Lines run across the bars, so averaging pixels from one line to the next follows the bars and
   // removes grain without blurring them.
-  const int length = sideways ? height : width;
-  const int strips = (sideways ? width : height) / STEP, lines = strips - 1;
-  std::vector<uint16_t> sums(strips * length);
-  for (int y = 0; y < (sideways ? height : strips * STEP); y++) {
-    const uint8_t *row = gray + y * width;
-    if (sideways) {
-      for (int s = 0; s < strips; s++) {
-        int sum = 0;
-        for (int i = 0; i < STEP; i++) sum += row[s * STEP + i];
-        sums[s * length + y] = sum;
-      }
-    } else {
-      uint16_t *to = &sums[y / STEP * length];
-      for (int x = 0; x < width; x++) to[x] += row[x];
-    }
-  }
+  const blurry::Strips strips = sumStrips(gray, width, height, sideways);
+  const int length = strips.length, lines = strips.count - 1;
 
   // Every line twice: as it is, for small codes, and averaged across the bars too, for large ones.
   std::vector<uint8_t> image(2 * lines * length);
   std::vector<int> sharp(length), soft(length);
   for (int i = 0; i < lines; i++) {
-    const uint16_t *a = &sums[i * length], *b = a + length;
+    const uint16_t *a = strips.line(i), *b = strips.line(i + 1);
     for (int x = 0; x < length; x++) sharp[x] = a[x] + b[x];
     for (int x = 1; x < length - 1; x++) soft[x] = (sharp[x - 1] + sharp[x] + sharp[x + 1]) / 3;
     soft[0] = sharp[0];
@@ -85,6 +93,11 @@ Read stripesInGrain(const uint8_t *gray, int width, int height, bool sideways) {
                                   .setMinLineCount(3)
                                   .setMaxNumberOfSymbols(1);
   return firstProduct({image.data(), length, 2 * lines, ZXing::ImageFormat::Lum}, options, false);
+}
+
+Read stripesInBlur(const uint8_t *gray, int width, int height, bool sideways, bool (*outOfTime)()) {
+  const std::string digits = blurry::upc(sumStrips(gray, width, height, sideways), outOfTime);
+  return {digits.empty() ? "" : "0" + digits, false};
 }
 
 Range middleRange(const uint8_t *gray, int width, int height) {

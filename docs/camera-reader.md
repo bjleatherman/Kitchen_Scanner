@@ -57,8 +57,10 @@ Each time `camera-bench` starts, it tests the lights and buzzer: green, then amb
 The monitor prints a line like this every 2 seconds:
 
 ```
-looking: 1.0 pictures/s, 1000 ms each (450 unpacking, 200 on UPCs), sharpness 210, focus fixed, camera 2640
+looking: 0.6 pictures/s, 1700 ms each (450 unpacking, 200 on UPCs, 700 on blurry ones), sharpness 210, focus fixed, camera 2640
 ```
+
+When nothing else reads, the board tries to work out a blurry UPC-A by finding the code that would look like the picture if it were blurred. It copes with blur of about one thin bar, and would rather read nothing than guess, so a finger over the bars or strong glare stops it. It has been checked on two real pictures and on simulated ones, not yet on the board.
 
 The line below it shows the distance sensor's reading, or says there isn't one.
 

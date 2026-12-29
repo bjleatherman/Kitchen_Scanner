@@ -23,6 +23,7 @@ struct Status {
   uint32_t lastMs = 0;    // time spent on the last picture
   uint32_t unpackMs = 0;  // the part of that before searching
   uint32_t stripesMs = 0; // the part spent on UPC and EAN
+  uint32_t blurMs = 0;    // the part spent on UPCs that are out of focus, if nothing else was found
   uint32_t sharpness = 0; // higher is sharper. Only compare pictures of the same thing.
 };
 Status status();
