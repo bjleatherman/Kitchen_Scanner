@@ -14,6 +14,9 @@ constexpr int PIN_BOARD_LED = 21;    // on the board, lit when low; used by the 
 // D2 is spare. D8 to D10 are shared with the microSD slot.
 
 constexpr int LIGHT_COUNT = 8;
+// True for an RGBW stick, false for a plain RGB one. Wrong either way, the colors come out mixed;
+// an RGBW stick set as RGB also leaves the last two lights dark.
+constexpr bool LIGHTS_HAVE_WHITE = true;
 constexpr uint32_t SCANNER_BAUD = 9600;
 
 constexpr const char *FIRMWARE_VERSION = "0.2.0";

@@ -13,7 +13,7 @@ struct Tone {
   uint16_t ms;
 };
 
-Adafruit_NeoPixel lights(LIGHT_COUNT, PIN_LIGHTS, NEO_GRB + NEO_KHZ800);
+Adafruit_NeoPixel lights(LIGHT_COUNT, PIN_LIGHTS, (LIGHTS_HAVE_WHITE ? NEO_GRBW : NEO_GRB) + NEO_KHZ800);
 bool soundOn = true;
 Base base = Base::Connecting;
 uint32_t shown = 0xFFFFFFFF;

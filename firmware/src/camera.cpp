@@ -1,12 +1,53 @@
 #include "camera.h"
 
 #include <Arduino.h>
+#include <Wire.h>
 #include <esp_camera.h>
 
 namespace camera {
 namespace {
 bool working = false;
+
+#ifdef BENCH_SCANNER_ONLY
+// Says why the camera did not start: the board's memory, no answer, or an unknown sensor.
+void explain(const camera_config_t &c) {
+  Serial.printf("  extra memory: %u KB (should be about 8000)\n", unsigned(ESP.getPsramSize() / 1024));
+  // A sensor only answers while it has a clock. The driver stopped its own when it gave up.
+  ledcAttach(c.pin_xclk, c.xclk_freq_hz, 1);
+  ledcWrite(c.pin_xclk, 1);
+  delay(50);
+  Wire1.begin(c.pin_sccb_sda, c.pin_sccb_scl, 100000);
+  Wire1.setTimeOut(20);
+  int answers = 0;
+  for (int address = 0x08; address < 0x78; address++) {
+    Wire1.beginTransmission(address);
+    const uint8_t result = Wire1.endTransmission();
+    if (result == 5) {  // timed out, and so would every other address
+      Serial.println("  the camera's wires are stuck, so it is badly seated or damaged");
+      answers = -1;
+      break;
+    }
+    if (result != 0) continue;
+    answers++;
+    // Sensors keep their model number at 0x300A, or at 0x0A on the OV2640.
+    uint8_t id[4] = {};
+    Wire1.beginTransmission(address);
+    Wire1.write(0x30);
+    Wire1.write(0x0A);
+    Wire1.endTransmission();
+    if (Wire1.requestFrom(address, 2) == 2) Wire1.readBytes(id, 2);
+    Wire1.beginTransmission(address);
+    Wire1.write(0x0A);
+    Wire1.endTransmission();
+    if (Wire1.requestFrom(address, 1) == 1) id[2] = Wire1.read();
+    Serial.printf("  something answers at 0x%02x, model %02x%02x or %02x\n", address, id[0], id[1], id[2]);
+  }
+  if (answers == 0) Serial.println("  nothing answers on the camera's wires, so it is not connected or has no power");
+  Wire1.end();
+  ledcDetach(c.pin_xclk);
 }
+#endif
+}  // namespace
 
 bool begin() {
   camera_config_t c = {};
@@ -41,7 +82,20 @@ bool begin() {
 #endif
   c.fb_location = CAMERA_FB_IN_PSRAM;
   c.grab_mode = CAMERA_GRAB_LATEST;  // the newest frame, not one from before the scan
-  working = esp_camera_init(&c) == ESP_OK;
+  esp_err_t error = esp_camera_init(&c);
+  if (error != ESP_OK) {  // some sensors need longer to wake up
+    delay(300);
+    error = esp_camera_init(&c);
+  }
+  working = error == ESP_OK;
+  if (working) {
+    Serial.printf("Camera found, sensor 0x%x\n", esp_camera_sensor_get()->id.PID);
+  } else {
+    Serial.printf("Camera failed to start: %s\n", esp_err_to_name(error));
+#ifdef BENCH_SCANNER_ONLY
+    explain(c);
+#endif
+  }
   return working;
 }
 

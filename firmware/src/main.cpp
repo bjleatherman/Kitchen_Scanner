@@ -36,8 +36,20 @@ void setup() {
     feedback::show(event);
     for (const uint32_t start = millis(); millis() - start < 1000; delay(1)) feedback::update();
   }
+  // Small buzzers are loudest near 4000 Hz, much louder than the beeps above.
+  Serial.println("Buzzer: three loud beeps");
+  for (int i = 0; i < 3; i++) {
+    ledcWriteTone(PIN_BUZZER, 4000);
+    delay(400);
+    ledcWriteTone(PIN_BUZZER, 0);
+    delay(200);
+  }
   Serial.println("Starting the camera");
-  working = camera::begin() && camera_reader::begin();
+  working = camera::begin();
+  if (working && !camera_reader::begin()) {
+    working = false;
+    Serial.println("The camera works, but there is not enough memory to read barcodes.");
+  }
   hasDistance = distance::begin();
   preview::begin();
 }
@@ -59,7 +71,7 @@ void loop() {
       Serial.printf("looking: %.1f pictures/s, %lu ms each, sharpness %lu\n",
                     (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.sharpness);
     } else {
-      Serial.println("Camera not found. Unplug the board and press the camera board firmly onto it.");
+      Serial.println("The camera did not start. The reason is printed once, right after 'Starting the camera'.");
     }
     if (!hasDistance) {
       Serial.println("         no distance sensor");
