@@ -2,6 +2,7 @@
 #include "preview.h"
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_random.h>
@@ -14,6 +15,8 @@ namespace {
 
 WebServer server(80);
 std::string lastRead;
+String password;
+uint32_t lastTold = 0;
 
 const char PAGE[] = R"(<!doctype html><meta charset=utf-8>
 <meta name=viewport content='width=device-width'><title>Kitchen Camera</title>
@@ -28,15 +31,34 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 }catch(e){}await sleep(200)}})()
 </script>)";
 
+// Repeated, because the monitor often connects too late to see the first lines.
+void tell() {
+  Serial.printf("PHONE VIEW: join Wi-Fi \"Kitchen Camera\", password %s, then open http://%s\n", password.c_str(),
+                WiFi.softAPIP().toString().c_str());
+  lastTold = millis();
+}
+
+// Made up once and kept, so a phone that has joined before can join again.
+void loadPassword() {
+  Preferences store;
+  store.begin("preview");
+  password = store.getString("password", "");
+  if (password.length() != 8) {
+    char made[9];
+    snprintf(made, sizeof made, "%08lu", (unsigned long)(esp_random() % 100000000));
+    password = made;
+    store.putString("password", password);
+  }
+  store.end();
+}
+
 }  // namespace
 
 void begin() {
-  char password[9];
-  snprintf(password, sizeof password, "%08lu", (unsigned long)(esp_random() % 100000000));
   WiFi.mode(WIFI_AP);
+  loadPassword();
   WiFi.softAP("Kitchen Camera", password);
-  Serial.printf("\nTo see what the camera sees, join the Wi-Fi network \"Kitchen Camera\" with password %s,\n"
-                "then open http://%s\n\n", password, WiFi.softAPIP().toString().c_str());
+  tell();
 
   server.on("/", [] { server.send(200, "text/html", PAGE); });
   server.on("/picture", [] {
@@ -55,6 +77,7 @@ void begin() {
 
 void update(const std::string &read) {
   lastRead = read;
+  if (millis() - lastTold >= 10000) tell();
   server.handleClient();
 }
 

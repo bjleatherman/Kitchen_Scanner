@@ -62,8 +62,8 @@ looking: 1.8 pictures/s, 430 ms each, sharpness 210
 
 The line below it shows the distance sensor's reading, or says there isn't one.
 
-1. Join the Wi-Fi network **Kitchen Camera** on your phone, with the password shown in the monitor. Stay connected if the phone warns that it has no internet.
-2. Open <http://192.168.4.1>. If the monitor has already scrolled past the password, press RESET. It changes each time.
+1. Join the Wi-Fi network **Kitchen Camera** on your phone, with the password the monitor shows every 10 seconds. It stays the same after a restart. Stay connected if the phone warns that it has no internet.
+2. Open <http://192.168.4.1>.
 3. In bright light, hold a package still about 25 cm from the camera, then slowly bring it closer. Watch where the bars look sharpest. Sharpness is only comparable for the same package.
 4. A read shows up as `READ 0011110417008 (striped code)`, on the phone too.
 
