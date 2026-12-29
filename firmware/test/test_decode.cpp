@@ -125,6 +125,23 @@ int main(int argc, char **) {
     check(decode::stripesInGrain(p.pixels.data(), p.width, p.height, sideways).gtin == gtin, "dark, grainy UPC-A");
   }
 
+  // Out of focus: the bars run together, so only matching whole codes can read them.
+  const auto blurry = [](const std::string &bars, double degrees, double blur, bool sideways) {
+    const Picture p = draw(800, 600, 95, 70, [&](double x, double) { return bars[int(x)] == '1'; }, 6, degrees, blur, 7, .5);
+    return decode::stripesInBlur(p.pixels.data(), p.width, p.height, sideways).gtin;
+  };
+  const std::string code = upcBars("769344000786");
+  for (const double degrees : {0., 3., 180.}) check(blurry(code, degrees, .85, false) == "0769344000786", "blurry UPC-A");
+  check(blurry(code, 90, .85, true) == "0769344000786", "blurry UPC-A, sideways");
+  check(blurry(code, 0, 1.6, false).empty(), "far too blurry");
+  std::string other = code;
+  other.replace(10, 7, "0100111");  // a digit in EAN-13's second style
+  check(blurry(other, 0, .85, false).empty(), "another kind of barcode is not taken for a UPC-A");
+  std::string covered = code;
+  covered.replace(20, 12, "000000000000");
+  check(blurry(covered, 0, .85, false).empty(), "bars hidden by a finger");
+  check(blurry(std::string(95, '0'), 0, .85, false).empty(), "no barcode");
+
   if (argc > 1) {  // any argument: how much blur is too much, and how often a read is wrong
     std::mt19937 random(2);
     for (const double ppm : {1.5, 2., 3., 4.}) {

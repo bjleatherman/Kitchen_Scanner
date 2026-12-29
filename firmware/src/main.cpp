@@ -95,8 +95,8 @@ void loop() {
   if (millis() - lastReport >= 2000) {
     const camera_reader::Status s = camera_reader::status();
     if (working) {
-      Serial.printf("looking: %.1f pictures/s, %lu ms each (%lu unpacking, %lu on UPCs), sharpness %lu, focus %s, camera %x\n",
-                    (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.unpackMs, s.stripesMs, s.sharpness, focus::state(),
+      Serial.printf("looking: %.1f pictures/s, %lu ms each (%lu unpacking, %lu on UPCs, %lu on blurry ones), sharpness %lu, focus %s, camera %x\n",
+                    (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.unpackMs, s.stripesMs, s.blurMs, s.sharpness, focus::state(),
                     esp_camera_sensor_get()->id.PID);
     } else {
       // Repeated, because the monitor loses its connection when the board restarts.

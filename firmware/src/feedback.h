@@ -8,7 +8,7 @@ namespace feedback {
 enum class Base {
   Connecting,  // dim purple: no Wi-Fi. Scans still work and are saved.
   Setup,       // blinking blue: waiting to be set up from a phone
-  Ready,       // dim white
+  Ready,       // dim white, then off after IDLE_LIGHTS_MS until something happens
   ItemSeen,    // blue, or bright white in the camera builds, to light up the barcode
   Broken,      // blinking red: a part is missing, or the scanner was removed from its account
 };

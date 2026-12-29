@@ -25,6 +25,7 @@ int countdown = 0;
 bool blinking = false;
 uint32_t blinkStart = 0;
 #endif
+uint32_t idleSince = 0;
 bool trouble = false;  // the last event was bad news
 
 Tone tones[3];
@@ -54,7 +55,7 @@ uint32_t baseColor() {
   switch (base) {
     case Base::Connecting: return rgb(10, 0, 14);
     case Base::Setup: return millis() / 500 % 2 ? rgb(0, 20, 60) : 0;
-    case Base::Ready: return rgb(6, 6, 6);
+    case Base::Ready: return millis() - idleSince < IDLE_LIGHTS_MS ? rgb(6, 6, 6) : 0;
 #ifdef CAMERA_READER
     case Base::ItemSeen: return LIGHTS_HAVE_WHITE ? 120u << 24 : rgb(90, 90, 90);  // lights up the barcode
 #else
@@ -136,6 +137,7 @@ void update() {
   const bool lit = eventLength ? !(trouble && now / 120 % 2) : attention && now / 500 % 2;
   digitalWrite(PIN_BOARD_LED, lit ? LOW : HIGH);
 #endif
+  if (eventLength || base != Base::Ready) idleSince = now;
   const uint32_t color = eventLength ? eventColor : baseColor();
 #ifdef CAMERA_READER
   if (blinking && now - blinkStart >= BLINK_MS) blinking = false;
