@@ -26,6 +26,7 @@ bool blinking = false;
 uint32_t blinkStart = 0;
 #endif
 uint32_t idleSince = 0;
+int turn = -1;
 bool trouble = false;  // the last event was bad news
 
 Tone tones[3];
@@ -90,11 +91,17 @@ void pictureTaken(bool tick) {
 }
 #endif
 
+void setTurn(int lightsLeft) {
+  // A tick as each light goes out, unless a beep is still playing.
+  if (lightsLeft >= 0 && turn >= 0 && lightsLeft < turn && toneAt >= toneCount) play({{3000, 12}});
+  turn = lightsLeft;
+}
+
 void setSound(bool on) { soundOn = on; }
 void setBase(Base next) { base = next; }
 
 void show(Event event) {
-  trouble = event == Event::NeedsYou || event == Event::Saved || event == Event::Failed;
+  trouble = event == Event::NeedsYou || event == Event::Saved || event == Event::Failed || event == Event::TurnAround;
   switch (event) {
     case Event::CodeRead:
       light(rgb(0, 90, 0), 150);
@@ -115,6 +122,10 @@ void show(Event event) {
       play({{1200, 120}, {0, 80}, {1200, 120}});
       break;
     case Event::Saved: light(rgb(50, 0, 70), 2000); break;
+    case Event::TurnAround:
+      light(rgb(90, 45, 0), 600);
+      play({{1500, 120}, {0, 60}, {2500, 160}});
+      break;
     case Event::Failed:
       light(rgb(100, 0, 0), 3000);
       play({{700, 600}});
@@ -137,7 +148,17 @@ void update() {
   const bool lit = eventLength ? !(trouble && now / 120 % 2) : attention && now / 500 % 2;
   digitalWrite(PIN_BOARD_LED, lit ? LOW : HIGH);
 #endif
-  if (eventLength || base != Base::Ready) idleSince = now;
+  if (eventLength || base != Base::Ready || turn >= 0) idleSince = now;
+  if (turn >= 0) {
+    const uint32_t key = 0xFD000000 | uint32_t(turn);  // no color looks like this
+    if (key != shown) {
+      shown = key;
+      const uint32_t white = LIGHTS_HAVE_WHITE ? 160u << 24 : rgb(120, 120, 120);
+      for (int i = 0; i < LIGHT_COUNT; i++) lights.setPixelColor(i, turn == 0 ? white : i < turn ? rgb(90, 45, 0) : 0);
+      lights.show();
+    }
+    return;
+  }
   const uint32_t color = eventLength ? eventColor : baseColor();
 #ifdef CAMERA_READER
   if (blinking && now - blinkStart >= BLINK_MS) blinking = false;

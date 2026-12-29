@@ -20,7 +20,7 @@ constexpr bool LIGHTS_HAVE_WHITE = true;
 constexpr uint32_t IDLE_LIGHTS_MS = 45 * 1000;  // then they go off, until something is held up
 constexpr uint32_t SCANNER_BAUD = 9600;
 
-constexpr const char *FIRMWARE_VERSION = "0.2.0";
+constexpr const char *FIRMWARE_VERSION = "0.3.0";
 
 // The same for every scanner. Whose account it belongs to comes from pairing, so no build
 // holds a secret. Override it to test against your own computer; see docs/setup.md.

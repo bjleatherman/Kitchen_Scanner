@@ -11,6 +11,7 @@
 #include "distance.h"
 #include "feedback.h"
 #include "focus.h"
+#include "photo_countdown.h"
 #include "preview.h"
 #include "saved.h"
 #include "scan_gate.h"
@@ -150,6 +151,13 @@ static ScanGate gate;
 static bool sensorWorking = false;
 static std::string photoOnlyScan;  // sent for the item now in view, if its barcode would not read
 
+// An unknown item is photographed once the person has turned its front to the camera.
+static PhotoCountdown turning;
+static std::string lastScan;         // the newest one sent, the only one worth asking about
+static std::string turningScan;      // the scan the photo is for. Empty if no barcode was read
+static camera::Photo barcodeSide;    // kept in case the person leaves, when no barcode was read
+static bool alreadyAsked = false;    // about the item now in view
+
 #ifdef CAMERA_READER
 static CameraReads cameraReads;
 static bool hasDistance = false;
@@ -166,14 +174,58 @@ static const char *nameOf(Event event) {
 
 static uint64_t nowMs() { return esp_timer_get_time() / 1000; }
 
+static void stopTurning() {
+  turning.cancel();
+  turningScan.clear();
+  free(barcodeSide.jpeg);
+  barcodeSide = {};
+}
+
+static void startTurning(const std::string &scan) {
+  turningScan = scan;
+  alreadyAsked = true;
+#ifdef CAMERA_READER
+  turning.start(nowMs(), hasDistance);
+#else
+  turning.start(nowMs(), sensorWorking);
+#endif
+  feedback::show(Event::TurnAround);
+}
+
+static void continueTurning() {
+  const PhotoCountdown::Step step = turning.update(nowMs());
+  if (step == PhotoCountdown::Step::TakePhoto) {
+    const camera::Photo photo = camera::take();
+    feedback::show(photo.jpeg ? Event::PhotoTaken : Event::NeedsYou);
+    if (!turningScan.empty()) {
+      uploader::sendPhoto(turningScan, photo);
+    } else if (photo.jpeg) {
+      photoOnlyScan = uploader::submit("", photo, "");
+    }
+    stopTurning();
+  } else if (step == PhotoCountdown::Step::GaveUp) {
+    if (turningScan.empty()) {
+      uploader::submit("", barcodeSide, "");
+      barcodeSide = {};  // the uploader frees it
+    } else {
+      feedback::show(Event::NeedsYou);
+    }
+    stopTurning();
+  }
+  feedback::setTurn(turning.lightsLeft(nowMs(), LIGHT_COUNT));
+}
+
 static void onCode(const std::string &raw) {
   const std::string gtin = parseBarcode(raw);
   switch (gate.onCode(nowMs(), gtin)) {
     case ScanGate::Read::Accepted: {
-      // Beep before the photo and the network, so the user can let go straight away.
+      // Beep before the network, so the user can let go straight away.
+      stopTurning();
+      alreadyAsked = false;
       feedback::show(Event::CodeRead);
       feedback::update();
-      if (uploader::submit(gtin, camera::take(), photoOnlyScan).empty()) feedback::show(Event::Failed);
+      lastScan = uploader::submit(gtin, {}, photoOnlyScan);
+      if (lastScan.empty()) feedback::show(Event::Failed);
       photoOnlyScan.clear();
       break;
     }
@@ -231,28 +283,34 @@ void loop() {
   camera_reader::Read read;
   const bool trusted = sensorWorking && camera_reader::next(read) && cameraReads.trust(nowMs(), read.gtin, read.sure);
   int mm = cameraReads.distance(nowMs());
-  if (!hasDistance || distance::read(mm)) gate.onDistance(nowMs(), mm);
+  if (!hasDistance || distance::read(mm)) {
+    gate.onDistance(nowMs(), mm);
+    if (hasDistance) turning.onDistance(nowMs(), mm);
+  }
   if (trusted) {
     Serial.printf("Read %s\n", read.gtin);
     onCode(read.gtin);
   }
 #else
   int mm;
-  if (sensorWorking && distance::read(mm)) gate.onDistance(nowMs(), mm);
+  if (sensorWorking && distance::read(mm)) {
+    gate.onDistance(nowMs(), mm);
+    turning.onDistance(nowMs(), mm);
+  }
   gate.tick(nowMs());
-  if (!gate.itemPresent()) photoOnlyScan.clear();
 
   std::string raw;
   if (scanner::read(raw)) onCode(raw);
 #endif
 
-  if (gate.photoDue(nowMs())) {
-    camera::Photo photo = camera::take();
-    if (photo.jpeg) {
-      feedback::show(Event::PhotoTaken);
-      photoOnlyScan = uploader::submit("", photo, "");
-    }
+  // The front of a package has no barcode either, so don't ask twice about the same item.
+  if (!turning.running() && !gate.itemPresent()) alreadyAsked = false;
+  if (!gate.itemPresent()) photoOnlyScan.clear();  // the next barcode belongs to another item
+  if (gate.photoDue(nowMs()) && !alreadyAsked) {
+    barcodeSide = camera::take();
+    if (barcodeSide.jpeg) startTurning("");
   }
+  if (turning.running()) continueTurning();
 
   uploader::Settings settings;
   if (uploader::newSettings(settings)) {
@@ -262,13 +320,18 @@ void loop() {
 #endif
     gate.configure(settings.gate);
     feedback::setSound(settings.sound);
+    turning.configure(settings.turnMs);
   }
-  Event event;
-  if (uploader::nextResult(event)) {
-    feedback::show(event);
+  uploader::Result result;
+  if (uploader::nextResult(result)) {
 #ifdef CAMERA_READER
-    Serial.printf("Site: %s\n", nameOf(event));
+    Serial.printf("Site: %s%s\n", nameOf(result.event), result.wantsPhoto ? ", and it wants a photo of the front" : "");
 #endif
+    if (result.wantsPhoto && camera::ready() && !turning.running() && lastScan == result.scanId) {
+      startTurning(result.scanId);
+    } else {
+      feedback::show(result.event);
+    }
   }
 
   feedback::setBase(!sensorWorking || uploader::refused() ? feedback::Base::Broken

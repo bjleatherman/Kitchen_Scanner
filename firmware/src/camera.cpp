@@ -101,7 +101,7 @@ bool begin() {
   c.jpeg_quality = 10;
   c.fb_count = 3;  // one to fill, one being searched, one for take()
 #else
-  c.frame_size = FRAMESIZE_SVGA;  // 800 x 600
+  c.frame_size = FRAMESIZE_UXGA;  // 1600 x 1200, so that small print on a package can be read
   c.jpeg_quality = 12;
   c.fb_count = 2;
 #endif
@@ -127,6 +127,7 @@ bool begin() {
   return working;
 }
 
+bool ready() { return working; }
 const char *problem() { return why.c_str(); }
 
 Photo take() {

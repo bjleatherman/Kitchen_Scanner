@@ -14,6 +14,8 @@ struct Photo {
 bool begin();
 // Why begin() returned false, one or more lines. Empty if it worked.
 const char *problem();
+// Whether begin() worked.
+bool ready();
 // Returns an empty photo if the camera is missing or memory is short.
 Photo take();
 
