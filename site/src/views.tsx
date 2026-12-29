@@ -2,7 +2,7 @@ import type { Child, FC } from "hono/jsx";
 import type { KrogerProduct } from "./kroger";
 import type { Scan, ScanStatus } from "./scans";
 import type { Scanner } from "./scanners";
-import { Button, Confirm, Icon, Thumb, type IconName } from "./ui";
+import { Button, Confirm, Icon, Thumb, Zoom, type IconName } from "./ui";
 
 /** Times in the visitor's own time zone. */
 export interface Clock {
@@ -76,18 +76,18 @@ const Recent: FC<{ scans: ScanRow[]; clock: Clock }> = ({ scans, clock }) => {
             {rows.map((s) => {
               const inside = (
                 <>
-                  <Thumb src={pictureOf(s)} name={knownName(s)} />
-                  <span class="grow">
-                    <strong>{nameOf(s)}</strong>
-                    <Status status={s.status} />
-                    {s.detail && <small>{s.detail}</small>}
-                  </span>
-                  <time>{clock.time(s.scanned_at)}</time>
+                  <strong>{nameOf(s)}</strong>
+                  <Status status={s.status} />
+                  {s.detail && <small>{s.detail}</small>}
                 </>
               );
               return (
                 <li class={s.status} data-id={s.id}>
-                  {s.gtin ? <a class="item" href={`/items/${s.gtin}`}>{inside}</a> : <div class="item">{inside}</div>}
+                  <div class="item">
+                    <Thumb src={pictureOf(s)} name={knownName(s)} />
+                    {s.gtin ? <a class="grow cover" href={`/items/${s.gtin}`}>{inside}</a> : <div class="grow">{inside}</div>}
+                    <time>{clock.time(s.scanned_at)}</time>
+                  </div>
                 </li>
               );
             })}
@@ -205,14 +205,14 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
     {p.results.length > 0 && (
       <ul class="rows">
         {p.results.map((r) => (
-          <li>
-            <form method="post" action={p.action}>
+          <li class="item">
+            <Thumb src={r.imageUrl} name={r.name} />
+            <form method="post" action={p.action} class="grow">
               <input type="hidden" name="flow" value="next" />
               <input type="hidden" name="id" value={r.id} />
               <input type="hidden" name="name" value={r.name} />
               <input type="hidden" name="size" value={r.size ?? ""} />
-              <button class="item">
-                <Thumb src={r.imageUrl} name={r.name} />
+              <button class="cover">
                 <span class="grow">
                   <strong>{r.name}</strong>
                   <small>{[r.brand, r.size].filter(Boolean).join(" · ")}</small>
@@ -234,7 +234,11 @@ export const Identify: FC<{ scan: ScanRow; waiting: number; picker: PickerProps 
     <div class="split">
       <div>
         <div class="card seen">
-          {picture && <img class="photo" src={picture} alt={scan.has_photo ? "Photo from your scanner" : ""} />}
+          {picture && (
+            <Zoom src={picture} name={knownName(scan)}>
+              <img class="photo" src={picture} alt={scan.has_photo ? "Photo from your scanner" : ""} />
+            </Zoom>
+          )}
           <div>
             {scan.item_name && <strong>{scan.item_name}</strong>}
             {scan.gtin
@@ -338,17 +342,17 @@ export const Items: FC<{ items: ItemRow[] }> = ({ items }) =>
       <ul class="rows wide" id="items">
         {items.map((i) => (
           <li>
-            <a class="item" href={`/items/${i.gtin}`}>
+            <div class="item">
               <Thumb src={i.image_url} name={i.name} />
-              <span class="grow">
+              <a class="grow cover" href={`/items/${i.gtin}`}>
                 <strong>{i.name ?? `Barcode ${i.gtin}`}</strong>
                 {i.buy_mode === "list" ? <small>Goes on your own list</small>
                   : i.product_name
                     ? <small>{[i.product_name === i.name ? "Buys this at Kroger" : `Buys ${i.product_name}`, i.product_size].filter(Boolean).join(", ")}</small>
                     : <span class="status warn"><Icon name="question" />No Kroger product yet</span>}
-              </span>
+              </a>
               <Icon name="next" />
-            </a>
+            </div>
           </li>
         ))}
       </ul>
