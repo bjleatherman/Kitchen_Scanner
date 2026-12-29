@@ -205,7 +205,8 @@ describe("scans", () => {
   test("an unknown barcode waits, then picking a product adds every waiting scan and is remembered", async () => {
     knows.clear();
     const first = await board.scan(BEANS, { age_ms: 60_000 });
-    expect(first.body).toMatchObject({ result: "needs_you", want_photo: true });
+    // Another database knows its name, so no photo is needed.
+    expect(first.body).toMatchObject({ result: "needs_you", want_photo: false });
     await board.scan(BEANS, { age_ms: 30_000 });
     expect(cartAdds).toHaveLength(0);
 
@@ -491,7 +492,7 @@ describe("one household can't reach another's data", () => {
 
   const everythingOfAnns = () =>
     env.DB.batch(
-      ["scans", "scan_photos", "items", "store_products", "scanners", "kroger_auth", "kroger_store"].map((t) =>
+      ["scans", "scan_photos", "photo_readings", "items", "store_products", "scanners", "kroger_auth", "kroger_store"].map((t) =>
         env.DB.prepare(`SELECT * FROM ${t} WHERE household_id = ?`).bind(ann.household),
       ),
     ).then((r) => JSON.stringify(r.map((x) => x.results)));
@@ -511,9 +512,9 @@ describe("one household can't reach another's data", () => {
     const before = await everythingOfAnns();
     const scanner = await env.DB.prepare("SELECT id FROM scanners WHERE household_id = ?").bind(ann.household).first("id");
     const annId = await env.DB.prepare("SELECT id FROM users WHERE household_id = ?").bind(ann.household).first("id");
-    const product = { id: "0001111099999", name: "Mine now" };
+    const product = { id: "0001111099999", name: "Mine now", product: "Mine now", then: "list" };
     for (const [path, form] of [
-      ...["pick", "list", "retry", "in-cart", "dismiss", "undismiss"].map((a) => [`/scans/${unknown}/${a}`, product] as const),
+      ...["pick", "list", "retry", "in-cart", "dismiss", "undismiss", "details", "read"].map((a) => [`/scans/${unknown}/${a}`, product] as const),
       ["/list/bought", {}],
       [`/list/${unknown}/bought`, {}],
       [`/items/${MILK_GTIN}`, { name: "Hacked", buy_mode: "list" }],
@@ -581,8 +582,8 @@ describe("scanners", () => {
   test("each scanner has its own settings, sent at its next check-in", async () => {
     const second = await Board.pairedTo(ann);
     const id = await env.DB.prepare("SELECT id FROM scanners WHERE token_hash = ?").bind(await sha256(board.token)).first("id");
-    await ann.post(`/scanners/${id}`, { name: "Garage", cooldown_s: "15", present_mm: "9999", photo_after_ms: "2500" });
-    expect(await (await board.checkIn()).json()).toEqual({ cooldown_s: 15, present_mm: 400, photo_after_ms: 2500, sound: false });
+    await ann.post(`/scanners/${id}`, { name: "Garage", cooldown_s: "15", present_mm: "9999", photo_after_ms: "2500", turn_ms: "3000" });
+    expect(await (await board.checkIn()).json()).toEqual({ cooldown_s: 15, present_mm: 400, photo_after_ms: 2500, turn_ms: 3000, sound: false });
     expect(await (await second.checkIn()).json()).toMatchObject({ cooldown_s: 10, sound: true });
     expect(await ann.page("/settings")).toContain("Garage");
   });

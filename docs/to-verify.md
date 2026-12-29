@@ -36,6 +36,25 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] Setup mode: the page opens by itself on iPhone and Android, and pairing works.
 - [ ] Light colors and beep tones suit the kitchen.
 
+## Reading barcodes with the camera (temporary)
+
+The `camera` builds pass on drawn pictures and in an emulator, never on a real board.
+
+- [ ] The lens is sharp enough at some distance for a normal UPC. If not, see [the focus notes](camera-reader.md#if-nothing-reads).
+- [ ] How long a picture takes to search (`camera-bench` prints it).
+- [ ] The preview page works on a phone.
+- [ ] No wrong reads over about 50 packages. Striped codes need two pictures that agree.
+
+## Photos of unknown items
+
+Tested with pretend AI answers and simulated distance readings, never with a real model or on a real board.
+
+- [ ] Gemma 4 on Cloudflare accepts the photo and answers in the asked format. Try it on the test site: **Simulate**, **Compare photo readers**.
+- [ ] Which model reads real packages best, above all the size and flavor.
+- [ ] The scanner's photos are sharp and bright enough for small print.
+- [ ] 5 seconds is enough to turn a package around, and "held still" doesn't fire too early.
+- [ ] A scanner-module build has room in memory for its larger photos (1600 x 1200).
+
 ## Known gaps
 
 - Scans waiting for Wi-Fi are kept in memory, so cutting the power or entering setup mode loses them.

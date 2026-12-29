@@ -1,0 +1,1 @@
+`src/ov5640_af_firmware.h` is copied unchanged from [espressif/esp32-camera](https://github.com/espressif/esp32-camera) (`sensors/private_include`), under the Apache License 2.0 in `LICENSE`. It is the program the OV5640 camera runs to focus itself. The Arduino package leaves it out of its ready-built camera driver.

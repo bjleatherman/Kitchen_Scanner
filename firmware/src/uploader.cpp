@@ -23,6 +23,7 @@ struct Job {
   std::string replaces;
   camera::Photo photo;
   int64_t scannedAt;  // microseconds since start
+  bool photoOnly = false;  // the site already has the scan
 };
 
 QueueHandle_t jobs, results, settingsBox;
@@ -41,7 +42,14 @@ std::string newId() {
   return id;
 }
 
-void report(feedback::Event event) { xQueueSend(results, &event, 0); }
+// Later than this, for example after Wi-Fi was down, the person is no longer there to ask.
+constexpr int64_t ASK_WITHIN_US = 10 * 1000000;
+
+void report(const Job &job, feedback::Event event, bool wantsPhoto = false) {
+  Result result = {event, {}, wantsPhoto};
+  strlcpy(result.scanId, job.id.c_str(), sizeof result.scanId);
+  xQueueSend(results, &result, 0);
+}
 
 // Returns the HTTP status, or a negative number if the site could not be reached.
 int request(const char *method, const String &path, const char *type, uint8_t *body, size_t size,
@@ -86,6 +94,7 @@ void checkIn() {
   s.gate.presentMm = reply["present_mm"] | 120;
   s.gate.photoAfterMs = reply["photo_after_ms"] | 2000;
   s.sound = reply["sound"] | true;
+  s.turnMs = reply["turn_ms"] | 5000;
   xQueueOverwrite(settingsBox, &s);
 }
 
@@ -105,20 +114,29 @@ bool shouldRetry(int status) {
 // Repeats a request until the site gives a real answer. Resending is safe because the site
 // recognises the scan's ID.
 template <typename Send>
-int untilAnswered(Send send, bool tellUser, int maxTries = INT_MAX) {
+int untilAnswered(Send send, const Job *tellAbout, int maxTries = INT_MAX) {
   uint32_t wait = 2000;
   while (true) {
     const int status = send();
     if (!shouldRetry(status) || --maxTries <= 0) return status;
     log_w("Site answered %d, trying again in %lu ms", status, (unsigned long)wait);
-    if (tellUser) report(feedback::Event::Saved);
-    tellUser = false;
+    if (tellAbout) report(*tellAbout, feedback::Event::Saved);
+    tellAbout = nullptr;
     delay(wait);
     wait = min<uint32_t>(wait * 2, 60000);
   }
 }
 
+void sendJobPhoto(const Job &job) {
+  const String path = String("/api/device/scans/") + job.id.c_str() + "/photo";
+  // Give up on a photo after a while, so it cannot hold up the scans behind it.
+  const int status = untilAnswered(
+      [&] { return request("PUT", path, "image/jpeg", job.photo.jpeg, job.photo.size, nullptr); }, nullptr, 5);
+  if (status != 204) log_w("Site did not take the photo: %d", status);
+}
+
 void send(const Job &job) {
+  if (job.photoOnly) return sendJobPhoto(job);
   JsonDocument reply;
   const int status = untilAnswered(
       [&] {
@@ -133,20 +151,16 @@ void send(const Job &job) {
         if (!job.replaces.empty()) body["replaces"] = job.replaces;
         return postJson("/api/device/scans", body, reply);
       },
-      true);
+      &job);
   if (status != 200) {
     log_e("Site refused the scan: %d", status);
-    report(feedback::Event::Failed);
+    report(job, feedback::Event::Failed);
     return;
   }
-  report(eventFor(reply["result"] | "failed"));
-
-  if (job.photo.jpeg && (reply["want_photo"] | false)) {
-    const String path = String("/api/device/scans/") + job.id.c_str() + "/photo";
-    // Give up on a photo after a while, so it cannot hold up the scans behind it.
-    untilAnswered(
-        [&] { return request("PUT", path, "image/jpeg", job.photo.jpeg, job.photo.size, nullptr); }, false, 5);
-  }
+  const bool wanted = reply["want_photo"] | false;
+  const bool justNow = esp_timer_get_time() - job.scannedAt < ASK_WITHIN_US;
+  report(job, eventFor(reply["result"] | "failed"), wanted && !job.photo.jpeg && justNow);
+  if (wanted && job.photo.jpeg) sendJobPhoto(job);
 }
 
 // Trades the code from the site for this scanner's own token.
@@ -154,7 +168,7 @@ void pair() {
   while (WiFi.status() != WL_CONNECTED) delay(500);
   JsonDocument body, reply;
   body["code"] = config.pairingCode;
-  const int status = untilAnswered([&] { return postJson("/api/device/pair", body, reply); }, false);
+  const int status = untilAnswered([&] { return postJson("/api/device/pair", body, reply); }, nullptr);
   const char *token = reply["token"] | "";
   if (status != 200 || !*token) {
     saved::dropPairingCode();
@@ -187,7 +201,7 @@ void run(void *) {
 
 void begin() {
   jobs = xQueueCreate(MAX_QUEUED_SCANS, sizeof(Job *));
-  results = xQueueCreate(8, sizeof(feedback::Event));
+  results = xQueueCreate(8, sizeof(Result));
   settingsBox = xQueueCreate(1, sizeof(Settings));
   secureClient.useBuiltinCACertBundle();
   http.setReuse(true);  // skips the slow secure handshake when scans come close together
@@ -199,7 +213,7 @@ void begin() {
 }
 
 std::string submit(const std::string &code, camera::Photo photo, const std::string &replaces) {
-  Job *job = new Job{newId(), code, replaces, photo, esp_timer_get_time()};
+  Job *job = new Job{newId(), code, replaces, photo, esp_timer_get_time(), false};
   const std::string id = job->id;
   if (xQueueSend(jobs, &job, 0) == pdTRUE) return id;
   free(photo.jpeg);
@@ -207,7 +221,15 @@ std::string submit(const std::string &code, camera::Photo photo, const std::stri
   return "";
 }
 
-bool nextResult(feedback::Event &event) { return xQueueReceive(results, &event, 0) == pdTRUE; }
+void sendPhoto(const std::string &scanId, camera::Photo photo) {
+  if (!photo.jpeg) return;
+  Job *job = new Job{scanId, "", "", photo, esp_timer_get_time(), true};
+  if (xQueueSend(jobs, &job, 0) == pdTRUE) return;
+  free(photo.jpeg);
+  delete job;
+}
+
+bool nextResult(Result &result) { return xQueueReceive(results, &result, 0) == pdTRUE; }
 bool refused() { return tokenRefused; }
 bool newSettings(Settings &s) { return xQueueReceive(settingsBox, &s, 0) == pdTRUE; }
 

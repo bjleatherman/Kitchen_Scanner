@@ -43,6 +43,9 @@ class ScanGate {
   // True once per item when it has been held up for a while with no barcode read.
   bool photoDue(uint64_t now);
 
+  // How far along the wait for that photo is, from 0 to 100, or -1 when none is coming.
+  int photoProgress(uint64_t now) const;
+
   bool itemPresent() const { return present_; }
 
  private:

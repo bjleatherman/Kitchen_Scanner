@@ -3,6 +3,7 @@ import { newId } from "./crypto";
 import { DAY, MINUTE, type Env } from "./env";
 import { addToCart, findExact, krogerConfigured, KrogerUnavailable, type KrogerProduct } from "./kroger";
 import { lookUpName } from "./names";
+import { fullName, retryReadings, type Reading } from "./photo-reader";
 import type { Scanner } from "./scanners";
 import { forgetOldStock, getStore } from "./stock";
 
@@ -73,15 +74,14 @@ export async function receiveScan(env: Env, scanner: Scanner, input: NewScan): P
     .run();
   if (claim.meta.changes === 0) return (await getScan(env, household, input.id))!;
 
-  if (input.replaces) {
-    await env.DB.prepare(
-      `UPDATE scans SET status = 'dismissed', updated_at = ?
-       WHERE household_id = ? AND id = ? AND gtin IS NULL AND status = 'needs_you'`,
-    )
-      .bind(now, household, input.replaces)
-      .run();
-    await deletePhotos(env, household, [input.replaces]);
-  }
+  const replaced = input.replaces
+    ? await env.DB.prepare(
+        `UPDATE scans SET status = 'dismissed', updated_at = ?
+         WHERE household_id = ? AND id = ? AND gtin IS NULL AND status = 'needs_you'`,
+      )
+        .bind(now, household, input.replaces)
+        .run()
+    : null;
 
   let outcome: Outcome;
   if (!gtin) {
@@ -94,8 +94,38 @@ export async function receiveScan(env: Env, scanner: Scanner, input: NewScan): P
   } else {
     outcome = await decide(env, household, gtin);
   }
+  if (replaced?.meta.changes) {
+    // Its photo shows the same item, so keep it if this barcode turns out to be unknown.
+    if (outcome.status === "needs_you" && gtin) await movePhoto(env, household, input.replaces!, input.id);
+    else await deletePhotos(env, household, [input.replaces!]);
+  }
   await finish(env, household, input.id, outcome);
   return (await getScan(env, household, input.id))!;
+}
+
+const PHOTO_TABLES = ["scan_photos", "photo_readings"];
+
+const movePhoto = (env: Env, household: string, from: string, to: string) =>
+  env.DB.batch(
+    PHOTO_TABLES.map((t) =>
+      env.DB.prepare(`UPDATE ${t} SET scan_id = ? WHERE household_id = ? AND scan_id = ?`).bind(to, household, from)),
+  );
+
+/**
+ * Whether the scanner should ask the person to show the front of the package. Not if the barcode
+ * has a name after all, or if an earlier scan of the same barcode has a photo waiting.
+ */
+export async function wantsPhoto(env: Env, scan: Scan): Promise<boolean> {
+  if (scan.status !== "needs_you") return false;
+  const known = await env.DB.prepare(
+    `SELECT 1 FROM scan_photos p JOIN scans s ON s.household_id = p.household_id AND s.id = p.scan_id
+     WHERE p.household_id = ?1 AND (s.id = ?2 OR (s.gtin = ?3 AND s.status = 'needs_you'))
+     UNION ALL SELECT 1 FROM catalog WHERE gtin = ?3 AND name IS NOT NULL
+     UNION ALL SELECT 1 FROM items WHERE household_id = ?1 AND gtin = ?3 AND name IS NOT NULL LIMIT 1`,
+  )
+    .bind(scan.household_id, scan.id, scan.gtin)
+    .first();
+  return known === null;
 }
 
 /**
@@ -248,7 +278,9 @@ async function settle(env: Env, household: string, ids: string[], outcome: Outco
 
 async function deletePhotos(env: Env, household: string, ids: string[]): Promise<void> {
   for (const id of ids) {
-    await env.DB.prepare("DELETE FROM scan_photos WHERE household_id = ? AND scan_id = ?").bind(household, id).run();
+    await env.DB.batch(
+      PHOTO_TABLES.map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE household_id = ? AND scan_id = ?`).bind(household, id)),
+    );
   }
 }
 
@@ -262,6 +294,14 @@ export async function pickProduct(env: Env, scan: Scan, p: Picked) {
   if (scan.gtin) await setItemProduct(env, household, scan.gtin, p);
   const ids = await claimWaiting(env, scan);
   if (ids.length) await settle(env, household, ids, await add(env, household, p, ids.length));
+}
+
+/** Saves what a person says an item is, so that the same barcode is known from now on. */
+export async function describeItem(env: Env, scan: Scan, details: Reading) {
+  if (!scan.gtin) return;
+  await env.DB.prepare("UPDATE items SET name = ?, details = ?, updated_at = ? WHERE household_id = ? AND gtin = ?")
+    .bind(fullName(details), JSON.stringify(details), Date.now(), scan.household_id, scan.gtin)
+    .run();
 }
 
 /** Marks an item as bought somewhere other than Kroger, now and from now on. */
@@ -354,6 +394,11 @@ export async function runScheduled(env: Env): Promise<void> {
          WHERE s.household_id = scan_photos.household_id AND s.id = scan_photos.scan_id
            AND s.status = 'dismissed' AND s.updated_at < ?)`,
     ).bind(now - HOUR, now - HOUR),
+    // A reading is of no use once its photo is gone.
+    env.DB.prepare(
+      `DELETE FROM photo_readings WHERE NOT EXISTS (SELECT 1 FROM scan_photos p
+         WHERE p.household_id = photo_readings.household_id AND p.scan_id = photo_readings.scan_id)`,
+    ),
     env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now),
     env.DB.prepare("DELETE FROM invites WHERE expires_at < ?").bind(now),
     env.DB.prepare("DELETE FROM pairing_codes WHERE expires_at < ?").bind(now),
@@ -377,4 +422,6 @@ export async function runScheduled(env: Env): Promise<void> {
      WHERE s.status = 'needs_you' AND c.name IS NULL AND c.names_checked_at IS NULL LIMIT 3`,
   ).all<{ gtin: string }>();
   for (const { gtin } of nameless.results) await fillInName(env, gtin);
+
+  await retryReadings(env);
 }

@@ -89,6 +89,40 @@
     });
   }
 
+  // The AI's answer fills in a form, so wait if someone is already typing.
+  if ($("[data-reading]")) {
+    let ready = false;
+    watch((_, changed) => {
+      ready ||= changed;
+      if (ready && !$("main :focus")) location.reload();
+    });
+  }
+
+  // Phone photos are far larger than the scanner's. Shrink them to its size before sending.
+  for (const input of document.querySelectorAll("[data-shrink]")) {
+    input.addEventListener("change", async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const button = input.form.querySelector("button");
+      button.disabled = true;
+      try {
+        const picture = await createImageBitmap(file, { imageOrientation: "from-image" });
+        const scale = Math.min(1, 1600 / Math.max(picture.width, picture.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = picture.width * scale;
+        canvas.height = picture.height * scale;
+        canvas.getContext("2d").drawImage(picture, 0, 0, canvas.width, canvas.height);
+        const jpeg = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.85));
+        const files = new DataTransfer();
+        files.items.add(new File([jpeg], "photo.jpg", { type: "image/jpeg" }));
+        input.files = files.files;
+      } catch {
+        // Sent as it is. The site says so if it can't use it.
+      }
+      button.disabled = false;
+    });
+  }
+
   if (location.pathname === "/" && $("nav")) {
     watch(async (_, changed) => {
       if (!changed || $("main :focus")) return;

@@ -14,9 +14,12 @@ import {
   auth, devLogin, finishState, googleReady, hasInvite, rememberInvite, requireUser, sameSiteOnly, setSafeCookie, startState, takeCookie,
 } from "./login";
 import {
-  addListEntry, confirmInCart, dismissScan, getScan, pickProduct, putOnList, retryScan, setItemProduct, undoDismiss,
+  addListEntry, confirmInCart, describeItem, dismissScan, getScan, pickProduct, putOnList, retryScan, setItemProduct, undoDismiss,
   type Picked, type Scan,
 } from "./scans";
+import {
+  chosenModels, cleanReading, fullName, queueReading, readPhoto, searchWords, sawProduct, type Reading,
+} from "./photo-reader";
 import { createPairingCode, listScanners, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
 import {
   checkStock, getStore, knownStock, searchAtStore, setFulfillment, setStore, warmStock, type HouseholdStore,
@@ -131,9 +134,16 @@ app.use(requireUser);
 
 const household = (c: Ctx) => c.var.user.household_id;
 
+// Every waiting scan of the same barcode shares one photo.
+const SHARED_PHOTO = `WHERE p.household_id = s.household_id
+    AND (p.scan_id = s.id OR (s.status = 'needs_you' AND p.scan_id IN
+      (SELECT o.id FROM scans o WHERE o.household_id = s.household_id AND o.gtin = s.gtin AND o.status = 'needs_you')))
+    ORDER BY p.scan_id = s.id DESC LIMIT 1`;
 const SCAN_ROWS = `
-  SELECT s.*, COALESCE(i.name, c.name) AS item_name, c.image_url,
-    EXISTS (SELECT 1 FROM scan_photos p WHERE p.household_id = s.household_id AND p.scan_id = s.id) AS has_photo
+  SELECT s.*, COALESCE(i.name, c.name) AS item_name, i.details, c.image_url,
+    (SELECT p.scan_id FROM scan_photos p ${SHARED_PHOTO}) AS photo_id,
+    (SELECT p.state FROM photo_readings p ${SHARED_PHOTO}) AS reading_state,
+    (SELECT p.reading FROM photo_readings p ${SHARED_PHOTO}) AS reading
   FROM scans s
   LEFT JOIN items i ON i.household_id = s.household_id AND i.gtin = s.gtin
   LEFT JOIN catalog c ON c.gtin = s.gtin
@@ -172,8 +182,10 @@ app.get("/live", async (c) => {
        (SELECT group_concat(s.id || s.status || COALESCE(t.checked_at, '')) FROM
          (SELECT id, status, product_id, household_id FROM scans WHERE household_id = ? ORDER BY scanned_at DESC LIMIT 20) s
          LEFT JOIN kroger_store k ON k.household_id = s.household_id
-         LEFT JOIN stock t ON t.location_id = k.location_id AND t.product_id = s.product_id) AS scans`,
-  ).bind(household(c), household(c)).first();
+         LEFT JOIN stock t ON t.location_id = k.location_id AND t.product_id = s.product_id) AS scans,
+       (SELECT group_concat(scan_id || state) FROM
+         (SELECT scan_id, state FROM photo_readings WHERE household_id = ? ORDER BY created_at DESC LIMIT 20)) AS readings`,
+  ).bind(household(c), household(c), household(c)).first();
   return c.json(row);
 });
 
@@ -204,12 +216,14 @@ app.get("/scans/:id", async (c) => {
         "SELECT COUNT(*) AS n FROM scans WHERE household_id = ? AND gtin = ? AND status = 'needs_you'",
       ).bind(household(c), scan.gtin).first<number>("n")
     : 1;
-  const query = c.req.query("q") ?? scan.item_name ?? "";
+  const saved = scan.details ? (JSON.parse(scan.details) as Reading) : null;
+  const query = c.req.query("q") ?? (saved ? searchWords(saved) : scan.item_name) ?? "";
   return page(
     c,
     "What is this?",
     <Identify
       scan={scan}
+      canRead={chosenModels(c.env).length > 0}
       waiting={waiting ?? 1}
       picker={{ action: `/scans/${scan.id}/pick`, button: "Add", query, ...(await search(c, query, await getStore(c.env, household(c)))) }}
     />,
@@ -275,6 +289,41 @@ scanAction("list", async (c, scan) => {
   const name = await text(c, "name");
   if (name) await putOnList(c.env, scan, name);
 });
+/** What the photo says, as a person corrected it. */
+app.post("/scans/:id/details", async (c) => {
+  const scan = await getScan(c.env, household(c), c.req.param("id"));
+  if (!scan) return c.notFound();
+  if (scan.status !== "needs_you") return c.redirect("/", 303);
+  const form = await c.req.parseBody();
+  const details = cleanReading({ ...form, unsure: "" });
+  if (!sawProduct(details)) {
+    flash(c, { text: "Say what it is first.", bad: true });
+    return c.redirect(`/scans/${scan.id}`, 303);
+  }
+  await describeItem(c.env, scan, details);
+  if (form.then === "kroger") {
+    return c.redirect(`/scans/${scan.id}?${new URLSearchParams({ q: searchWords(details) })}#find`, 303);
+  }
+  await putOnList(c.env, scan, fullName(details));
+  flash(c, outcome((await getScan(c.env, household(c), scan.id)) ?? scan));
+  return c.redirect(await nextUnknown(c), 303);
+});
+
+app.post("/scans/:id/read", async (c) => {
+  const scan = await getScan(c.env, household(c), c.req.param("id"));
+  if (!scan) return c.notFound();
+  const photo = await c.env.DB.prepare("SELECT 1 FROM scan_photos WHERE household_id = ? AND scan_id = ?")
+    .bind(household(c), scan.id).first();
+  if (photo && scan.status === "needs_you") {
+    if (await queueReading(c.env, household(c), scan.id)) {
+      c.executionCtx.waitUntil(readPhoto(c.env, household(c), scan.id));
+    } else {
+      flash(c, { text: "No more photos can be read today. You can still type in what it is.", bad: true });
+    }
+  }
+  return c.redirect(`/scans/${scan.id}`, 303);
+});
+
 scanAction("retry", (c, scan) => retryScan(c.env, scan));
 scanAction("in-cart", async (c, scan) => {
   await confirmInCart(c.env, scan);

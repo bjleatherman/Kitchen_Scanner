@@ -1,8 +1,11 @@
 // Runs on a computer, not the board: `make test`
 #include <cstdio>
 #include <fstream>
+#include <vector>
 
 #include "barcode.h"
+#include "camera_reads.h"
+#include "photo_countdown.h"
 #include "scan_gate.h"
 
 static int checks = 0, failures = 0;
@@ -98,9 +101,11 @@ static void testPhoto() {
   Bench b;
   b.clear();
   b.hold(80, 1000);
+  CHECK(b.gate.photoProgress(b.now) > 0 && b.gate.photoProgress(b.now) < 100);
   CHECK(!b.gate.photoDue(b.now));
   b.hold(80, 1200);
   CHECK(b.gate.photoDue(b.now));
+  CHECK(b.gate.photoProgress(b.now) == -1);  // taken
   CHECK(!b.gate.photoDue(b.now));
   CHECK(b.read("A") == Read::Accepted);  // read late, after the photo
 
@@ -136,6 +141,103 @@ static void testRemembersOnlyRecentCodes() {
   }
 }
 
+// The camera build, looking every 400 ms, with no distance sensor.
+static void testCameraReads() {
+  CameraReads camera;
+  ScanGate gate;
+  uint64_t now = 0;
+  const std::string milk = "0011110417008", soap = "0012345678905";
+  std::vector<ScanGate::Read> got;
+  auto look = [&](int times, const std::string &gtin, bool sure = false) {
+    got.clear();
+    for (int i = 0; i < times * 40; i++, now += 10) {
+      const bool trusted = i % 40 == 0 && !gtin.empty() && camera.trust(now, gtin, sure);
+      gate.onDistance(now, camera.distance(now));
+      if (trusted) got.push_back(gate.onCode(now, gtin));
+    }
+  };
+  using R = ScanGate::Read;
+  look(5, "");
+  look(1, milk);
+  CHECK(got.empty());  // one blurry read is not enough
+  look(3, milk);
+  CHECK((got == std::vector<R>{R::Accepted, R::StillShowing, R::StillShowing}));
+  look(3, "");  // a few pictures where it did not read
+  look(1, milk);
+  CHECK((got == std::vector<R>{R::StillShowing}));
+  look(1, soap, true);  // a square code counts at once
+  CHECK((got == std::vector<R>{R::Accepted}));
+  look(10, "");
+  look(2, milk);
+  CHECK((got == std::vector<R>{R::Repeat}));
+  look(40, "");
+  look(2, milk);
+  CHECK((got == std::vector<R>{R::Accepted}));
+}
+
+// Runs a countdown with a distance reading every 50 ms, until it ends or the script runs out.
+struct Turn {
+  PhotoCountdown countdown;
+  uint64_t now = 5000, began = 5000;
+  PhotoCountdown::Step ended = PhotoCountdown::Step::Idle;
+
+  explicit Turn(bool hasDistance = true) { countdown.start(now, hasDistance); }
+  Turn &hold(int mm, uint64_t forMs) {
+    for (const uint64_t end = now + forMs; now < end && countdown.running(); now += 50) {
+      countdown.onDistance(now, mm);
+      const auto step = countdown.update(now);
+      if (!countdown.running()) ended = step;
+    }
+    return *this;
+  }
+  uint64_t took() const { return now - began; }
+};
+
+static void testPhotoCountdown() {
+  using Step = PhotoCountdown::Step;
+  Turn still;  // never moved, so it might still show the barcode side: use all the time
+  still.hold(80, 4000);
+  CHECK(still.countdown.running());
+  still.hold(80, 4000);
+  CHECK(still.ended == Step::TakePhoto && still.took() >= 5500 && still.took() <= 5700);
+
+  Turn turned;
+  turned.hold(80, 600).hold(ScanGate::NOTHING, 400).hold(150, 6000);
+  CHECK(turned.ended == Step::TakePhoto && turned.took() >= 2500 && turned.took() < 3000);
+
+  Turn wobbling;  // moving all the time: no early photo
+  for (int i = 0; i < 40; i++) wobbling.hold(i % 2 ? 100 : 160, 200);
+  CHECK(wobbling.ended == Step::TakePhoto && wobbling.took() >= 5500);
+
+  Turn left;
+  left.hold(80, 500).hold(ScanGate::NOTHING, 6000);
+  CHECK(left.ended == Step::GaveUp && left.took() < 3300);
+  Turn person;  // only the person, standing behind where the item was
+  person.hold(80, 500).hold(700, 6000);
+  CHECK(person.ended == Step::GaveUp);
+
+  Turn late;  // out of view when time runs out, then back
+  late.hold(80, 4000).hold(ScanGate::NOTHING, 1500);
+  CHECK(late.countdown.running());
+  late.hold(120, 3000);
+  CHECK(late.ended == Step::TakePhoto && late.took() >= 6900);
+
+  Turn noSensor(false);
+  noSensor.hold(ScanGate::NOTHING, 5000);
+  CHECK(noSensor.countdown.running());
+  noSensor.hold(ScanGate::NOTHING, 1000);
+  CHECK(noSensor.ended == Step::TakePhoto);
+
+  PhotoCountdown lights;
+  CHECK(lights.lightsLeft(0, 8) == -1);
+  lights.start(1000, true);
+  CHECK(lights.lightsLeft(1000, 8) == 8);
+  CHECK(lights.lightsLeft(3600, 8) == 4);
+  CHECK(lights.lightsLeft(5990, 8) == 1);
+  lights.cancel();
+  CHECK(!lights.running() && lights.update(9000) == Step::Idle);
+}
+
 int main(int argc, char **argv) {
   testBarcodes(argc > 1 ? argv[1] : "../shared/barcode-vectors.tsv");
   testDropsReadsWithNoItem();
@@ -145,6 +247,8 @@ int main(int argc, char **argv) {
   testPhoto();
   testFlickerAndLostSensor();
   testRemembersOnlyRecentCodes();
+  testCameraReads();
+  testPhotoCountdown();
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }
