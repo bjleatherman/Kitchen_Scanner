@@ -8,6 +8,11 @@ export interface Env {
   LIMIT_SCANS: RateLimit;
   LIMIT_SEARCH: RateLimit;
   SITE_URL: string;
+  AI?: Ai;
+  /** Names from photo-reader/models.ts, separated by commas, in the order to try them. */
+  PHOTO_READERS?: string;
+  /** Only needed for the Claude photo readers. */
+  ANTHROPIC_API_KEY?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   TOKEN_KEY?: string;

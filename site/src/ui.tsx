@@ -25,6 +25,8 @@ const ICONS = {
   cart: "M3 4h2l2.4 11h10.4L20 7H6M9 19.5v.1M16.5 19.5v.1",
   plus: "M12 5v14M5 12h14",
   search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5",
+  alert: "M12 5v9M12 18.5v.1",
+  store: "M4 10v9a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-9M3 9.5L5 4h14l2 5.5zM9.5 20v-5h5v5",
   scanner: "M4 5h16v8H4zM8 9.5h8M8.5 16.5L7 20M12 16.5V20M15.5 16.5L17 20",
 } as const;
 export type IconName = keyof typeof ICONS;
@@ -47,7 +49,7 @@ const TABS: [href: string, label: string, icon: IconName][] = [
 /** Pages without a tab of their own light up the one they belong to. */
 const PARENTS: [prefix: string, tab: string][] = [
   ["/scans/", "/"], ["/items/", "/items"], ["/scanners/", "/settings"], ["/household/", "/settings"],
-  ["/account/", "/settings"], ["/join/", "/settings"],
+  ["/account/", "/settings"], ["/join/", "/settings"], ["/store", "/settings"],
 ];
 
 export const Tab: FC<{ href: string; label: string; icon: IconName; current: boolean }> = (p) => (

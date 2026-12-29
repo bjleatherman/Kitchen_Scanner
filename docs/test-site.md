@@ -13,7 +13,10 @@ The pretend scanner pairs with a real pairing code and uses the same [messages](
 - Sample items, or any barcode or QR code you type
 - An item with no readable barcode, with its photo, and its barcode reading a moment later
 - Scans sent late because Wi-Fi was down, and the same scan sent twice
+- Stock: choose a pretend store in Settings. Each sample item then has a different answer, such as low, out of stock, no delivery, or not sold there
 - Kroger trouble: search down, no clear answer, item refused, signed out
+
+**Compare photo readers**, at the top of the Simulate page, gives one photo to several AI models and shows what each one read, how long it took and what it cost. See [photo-reading.md](photo-reading.md).
 
 It doesn't imitate the camera, the distance sensor, or the board's own cooldown. The site's backup check still ignores a repeat within about 8 seconds.
 
@@ -66,7 +69,7 @@ Use the same build token as the live site, because it needs permission to edit D
 
 ## Real product searches (optional)
 
-To check real barcodes against Kroger's real products, also add `KROGER_CLIENT_ID` and `KROGER_CLIENT_SECRET` with `--env test`. Only searches become real. The sign-in and the cart stay pretend. The sample items stay pretend too.
+To check real barcodes against Kroger's real products, also add `KROGER_CLIENT_ID` and `KROGER_CLIENT_SECRET` with `--env test`. Only searches for products and stores become real. Then choose a real store, because the pretend ones mean nothing to Kroger. The sign-in and the cart stay pretend. The sample items stay pretend too.
 
 ## Use a real scanner with it
 

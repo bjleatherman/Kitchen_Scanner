@@ -15,12 +15,15 @@ const MILK = "011110417008";
 const MILK_GTIN = "0011110417008";
 const MILK_KROGER = "0001111041700";
 const BEANS = "9506000134352";
+const STORE = { id: "01400376", name: "Kroger Landen", address: "2900 W. St. Rt. 22, Maineville, OH 45039" };
 
 // ---- A pretend Kroger, Google, Open Food Facts and UPCitemdb ----
 
 let knows: Set<string>;
 let cartReply: () => Response;
-let cartAdds: { upc: string; quantity: number; token: string }[];
+let cartAdds: { upc: string; quantity: number; token: string; modality: string }[];
+/** What the store has. Undefined means Kroger says nothing about stock, and null that the store doesn't sell it. */
+let milkAtStore: object | null | undefined;
 let productCalls: number;
 let kroger: "up" | "down";
 let refresh: () => Response;
@@ -40,6 +43,7 @@ beforeEach(() => {
   knows = new Set([MILK_KROGER]);
   cartAdds = [];
   productCalls = 0;
+  milkAtStore = undefined;
   cartReply = () => new Response(null, { status: 204 });
   kroger = "up";
   refresh = () => json({ access_token: "new-access", refresh_token: "new-refresh", expires_in: 1800 });
@@ -54,13 +58,21 @@ beforeEach(() => {
         productCalls++;
         if (kroger === "down") return new Response("", { status: 503 });
         const id = url.searchParams.get("filter.productId");
-        const product = { productId: MILK_KROGER, upc: MILK_KROGER, description: "Milk", items: [{ size: "1 gal" }] };
-        return json({ data: !id || knows.has(id) ? [product] : [] });
+        const atStore = url.searchParams.has("filter.locationId");
+        if (atStore && milkAtStore === null) return json({ data: [] });
+        const item = { size: "1 gal", ...(atStore && milkAtStore) };
+        const product = { productId: MILK_KROGER, upc: MILK_KROGER, description: "Milk", items: [item] };
+        return json({ data: !id || id.split(",").some((i) => knows.has(i)) ? [product] : [] });
+      }
+      if (url.pathname.endsWith("/locations")) {
+        expect(url.searchParams.get("filter.zipCode.near")).toBe("45039");
+        const address = { addressLine1: "2900 W. St. Rt. 22", city: "Maineville", state: "OH", zipCode: "45039" };
+        return json({ data: [{ locationId: STORE.id, name: STORE.name, address }] });
       }
       if (url.pathname.endsWith("/cart/add")) {
         const res = cartReply();
         const token = new Headers(init?.headers).get("Authorization")!.slice(7);
-        const { items } = JSON.parse(String(init?.body)) as { items: { upc: string; quantity: number }[] };
+        const { items } = JSON.parse(String(init?.body)) as { items: { upc: string; quantity: number; modality: string }[] };
         if (res.ok) cartAdds.push(...items.map((i) => ({ ...i, token })));
         return res;
       }
@@ -193,7 +205,8 @@ describe("scans", () => {
   test("an unknown barcode waits, then picking a product adds every waiting scan and is remembered", async () => {
     knows.clear();
     const first = await board.scan(BEANS, { age_ms: 60_000 });
-    expect(first.body).toMatchObject({ result: "needs_you", want_photo: true });
+    // Another database knows its name, so no photo is needed.
+    expect(first.body).toMatchObject({ result: "needs_you", want_photo: false });
     await board.scan(BEANS, { age_ms: 30_000 });
     expect(cartAdds).toHaveLength(0);
 
@@ -371,11 +384,101 @@ describe("Kroger connection", () => {
   });
 });
 
+describe("stock at the household's store", () => {
+  const has = (stockLevel?: string, curbside = true, delivery = true, instore = true) => ({
+    ...(stockLevel && { inventory: { stockLevel } }), fulfillment: { curbside, delivery, instore },
+  });
+  const forget = () => env.DB.prepare("DELETE FROM stock").run();
+
+  test("a store is found by ZIP code, and chosen", async () => {
+    expect(await ann.page("/list")).not.toContain("Choose your store");
+    await board.scan(MILK);
+    expect(await ann.page("/list")).toContain("Choose your store");
+    expect(await ann.page("/store?zip=45039")).toContain(STORE.address);
+    expect(await ann.page("/store?zip=4503")).toContain("Enter a 5-digit ZIP code");
+    await ann.post("/store", { ...STORE, id: "nonsense!" });
+    expect(await ann.page("/settings")).not.toContain(STORE.name);
+    await ann.post("/store", STORE);
+    expect(await ann.page("/settings")).toContain(STORE.name);
+  });
+
+  test("items go into the cart for pickup unless delivery is chosen, and a new store keeps that choice", async () => {
+    await board.scan(MILK, { age_ms: 60_000 });
+    await ann.post("/store", STORE);
+    await ann.post("/store/fulfillment", { how: "delivery" });
+    await ann.post("/store", { ...STORE, id: "01400999" });
+    await board.scan(MILK);
+    expect(cartAdds.map((a) => a.modality)).toEqual(["PICKUP", "DELIVERY"]);
+  });
+
+  test("each answer from Kroger is shown in words, for the way this household orders", async () => {
+    await ann.post("/store", STORE);
+    await board.scan(MILK);
+    for (const [answer, label] of [
+      [has("HIGH"), "In stock"],
+      [has("LOW"), "Low stock"],
+      [has("TEMPORARILY_OUT_OF_STOCK"), "Out of stock"],
+      [has("HIGH", false), "Not available for pickup, only delivery"],
+      [has("HIGH", false, false), "Not available for pickup, only in the store"],
+      [has(), "Stock unknown"],
+      [undefined, "Stock unknown"],
+      [null, "Not sold at your store"],
+    ] as const) {
+      milkAtStore = answer;
+      await forget();
+      for (const path of ["/list", `/items/${MILK_GTIN}`]) expect(await ann.page(path), label).toContain(label);
+    }
+  });
+
+  test("an item that can't be ordered is still added, and the first page says so without asking Kroger", async () => {
+    milkAtStore = has("TEMPORARILY_OUT_OF_STOCK");
+    await ann.post("/store", STORE);
+    const before = await (await ann.get("/live")).text();
+    expect((await board.scan(MILK)).body.result).toBe("added");
+    const calls = productCalls;
+    expect(await ann.page("/")).toContain("Out of stock");
+    expect(await (await ann.get("/live")).text()).not.toBe(before);
+    expect(await ann.page("/list")).toContain("1 item may be missing from your pickup order");
+    expect(productCalls).toBe(calls);
+  });
+
+  test("Kroger is asked again after half an hour, and old answers are cleared out", async () => {
+    milkAtStore = has("HIGH");
+    await ann.post("/store", STORE);
+    await board.scan(MILK);
+    await env.DB.prepare("UPDATE stock SET checked_at = ?").bind(Date.now() - 31 * 60_000).run();
+    milkAtStore = has("LOW");
+    expect(await ann.page("/")).not.toContain("In stock");
+    expect(await ann.page("/list")).toContain("Low stock");
+    await env.DB.prepare("UPDATE stock SET checked_at = 1").run();
+    await runScheduled(env);
+    expect(await count("stock")).toBe(0);
+  });
+
+  test("when Kroger is down the list still opens", async () => {
+    await ann.post("/store", STORE);
+    await board.scan(MILK);
+    await forget();
+    kroger = "down";
+    const list = await ann.page("/list");
+    expect(list).toContain("Milk");
+    expect(list).toContain("Couldn&#39;t check stock");
+  });
+
+  test("search results show stock", async () => {
+    milkAtStore = has("LOW");
+    await ann.post("/store", STORE);
+    await board.scan(MILK);
+    expect(await ann.page(`/items/${MILK_GTIN}?q=oat`)).toMatch(/Low stock[\s\S]*Low stock[\s\S]*Stock is for pickup at Kroger Landen/);
+  });
+});
+
 describe("one household can't reach another's data", () => {
   let bob: Person;
   let bobBoard: Board;
   let unknown: string;
   beforeEach(async () => {
+    await ann.post("/store", STORE);
     bob = await person("bob@example.com");
     await bob.connectKroger();
     bobBoard = await Board.pairedTo(bob);
@@ -389,7 +492,7 @@ describe("one household can't reach another's data", () => {
 
   const everythingOfAnns = () =>
     env.DB.batch(
-      ["scans", "scan_photos", "items", "store_products", "scanners", "kroger_auth"].map((t) =>
+      ["scans", "scan_photos", "photo_readings", "items", "store_products", "scanners", "kroger_auth", "kroger_store"].map((t) =>
         env.DB.prepare(`SELECT * FROM ${t} WHERE household_id = ?`).bind(ann.household),
       ),
     ).then((r) => JSON.stringify(r.map((x) => x.results)));
@@ -409,9 +512,9 @@ describe("one household can't reach another's data", () => {
     const before = await everythingOfAnns();
     const scanner = await env.DB.prepare("SELECT id FROM scanners WHERE household_id = ?").bind(ann.household).first("id");
     const annId = await env.DB.prepare("SELECT id FROM users WHERE household_id = ?").bind(ann.household).first("id");
-    const product = { id: "0001111099999", name: "Mine now" };
+    const product = { id: "0001111099999", name: "Mine now", product: "Mine now", then: "list" };
     for (const [path, form] of [
-      ...["pick", "list", "retry", "in-cart", "dismiss", "undismiss"].map((a) => [`/scans/${unknown}/${a}`, product] as const),
+      ...["pick", "list", "retry", "in-cart", "dismiss", "undismiss", "details", "read"].map((a) => [`/scans/${unknown}/${a}`, product] as const),
       ["/list/bought", {}],
       [`/list/${unknown}/bought`, {}],
       [`/items/${MILK_GTIN}`, { name: "Hacked", buy_mode: "list" }],
@@ -420,6 +523,8 @@ describe("one household can't reach another's data", () => {
       [`/scanners/${scanner}/remove`, {}],
       [`/household/${annId}/remove`, {}],
       ["/kroger/disconnect", {}],
+      ["/store", STORE],
+      ["/store/fulfillment", { how: "delivery" }],
     ] as const) {
       await bob.post(path, form as Record<string, string>);
       expect(await everythingOfAnns(), path).toBe(before);
@@ -477,8 +582,8 @@ describe("scanners", () => {
   test("each scanner has its own settings, sent at its next check-in", async () => {
     const second = await Board.pairedTo(ann);
     const id = await env.DB.prepare("SELECT id FROM scanners WHERE token_hash = ?").bind(await sha256(board.token)).first("id");
-    await ann.post(`/scanners/${id}`, { name: "Garage", cooldown_s: "15", present_mm: "9999", photo_after_ms: "2500" });
-    expect(await (await board.checkIn()).json()).toEqual({ cooldown_s: 15, present_mm: 400, photo_after_ms: 2500, sound: false });
+    await ann.post(`/scanners/${id}`, { name: "Garage", cooldown_s: "15", present_mm: "9999", photo_after_ms: "2500", turn_ms: "3000" });
+    expect(await (await board.checkIn()).json()).toEqual({ cooldown_s: 15, present_mm: 400, photo_after_ms: 2500, turn_ms: 3000, sound: false });
     expect(await (await second.checkIn()).json()).toMatchObject({ cooldown_s: 10, sound: true });
     expect(await ann.page("/settings")).toContain("Garage");
   });
@@ -610,8 +715,9 @@ describe("accounts", () => {
     const { id } = await board.scan(null);
     await board.photo(id, JPEG);
     await board.scan(MILK);
+    await ann.post("/store", STORE);
     await ann.post("/account/delete");
-    for (const t of ["users", "households", "sessions", "scans", "scan_photos", "items", "scanners", "kroger_auth"]) {
+    for (const t of ["users", "households", "sessions", "scans", "scan_photos", "items", "scanners", "kroger_auth", "kroger_store"]) {
       expect(await count(t), t).toBe(0);
     }
   });
@@ -620,7 +726,7 @@ describe("accounts", () => {
 test("every page renders", async () => {
   await board.scan(MILK);
   const scanner = await env.DB.prepare("SELECT id FROM scanners").first("id");
-  const paths = [`/scanners/${scanner}`, "/", "/list", "/items", `/items/${MILK_GTIN}`, `/items/${MILK_GTIN}?q=milk`, "/settings", "/account/delete"];
+  const paths = [`/scanners/${scanner}`, "/", "/list", "/items", `/items/${MILK_GTIN}`, `/items/${MILK_GTIN}?q=milk`, "/settings", "/store", "/account/delete"];
   for (const path of [...paths, "/login"]) expect((await ann.get(path)).status, path).toBe(200);
 });
 

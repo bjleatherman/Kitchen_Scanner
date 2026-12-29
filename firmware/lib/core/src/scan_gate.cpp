@@ -76,3 +76,9 @@ bool ScanGate::photoDue(uint64_t now) {
   handled_ = true;
   return true;
 }
+
+int ScanGate::photoProgress(uint64_t now) const {
+  if (!present_ || handled_) return -1;
+  const uint64_t held = now - presentSince_;
+  return held >= config_.photoAfterMs ? 100 : int(held * 100 / config_.photoAfterMs);
+}

@@ -9,15 +9,18 @@ export interface ScannerSettings {
   present_mm: number;
   /** Take a photo when an item is held up this long with no readable barcode. */
   photo_after_ms: number;
+  /** How long a person has to turn an unknown item around before its photo is taken. */
+  turn_ms: number;
   sound: boolean;
 }
 
-const DEFAULTS: ScannerSettings = { cooldown_s: 10, present_mm: 120, photo_after_ms: 2000, sound: true };
+const DEFAULTS: ScannerSettings = { cooldown_s: 10, present_mm: 120, photo_after_ms: 2000, turn_ms: 5000, sound: true };
 
 const LIMITS = {
   cooldown_s: [1, 120],
   present_mm: [40, 400],
   photo_after_ms: [500, 10000],
+  turn_ms: [2000, 15000],
 } as const;
 
 export interface Scanner {
@@ -64,6 +67,7 @@ export async function saveScanner(env: Env, household: string, id: string, form:
     cooldown_s: number("cooldown_s"),
     present_mm: number("present_mm"),
     photo_after_ms: number("photo_after_ms"),
+    turn_ms: number("turn_ms"),
     sound: form.sound === "on",
   };
   const name = typeof form.name === "string" ? form.name.trim().slice(0, 60) : "";

@@ -11,7 +11,7 @@ Anyone with a Google account can sign up. Each household has its own scanners, s
 | `firmware/` | Code for the Seeed XIAO ESP32-S3 Sense (PlatformIO, Arduino) |
 | `site/` | Cloudflare Worker and D1 database: scans, shopping list, Kroger connection, settings |
 | `shared/` | Barcode test cases that the board and the site must agree on |
-| `docs/` | [Setup](docs/setup.md), [board-to-site messages](docs/device-api.md), [test site](docs/test-site.md), [things to verify](docs/to-verify.md) |
+| `docs/` | [Setup](docs/setup.md), [board-to-site messages](docs/device-api.md), [test site](docs/test-site.md), [photo reading](docs/photo-reading.md), [things to verify](docs/to-verify.md) |
 
 ## Try the site on your computer
 
@@ -50,9 +50,12 @@ cd firmware && make test        # needs only a C++ compiler
 ## What happens to a scan
 
 1. The board accepts a barcode only while an item is held up close, and ignores the same barcode for 10 seconds.
-2. It beeps at once, takes a photo, and sends the scan in the background.
+2. It beeps at once and sends the scan in the background.
 3. If Kroger knows that exact barcode, or your household has already picked a product for it, one goes into your cart.
-4. Anything else waits on the site under "Needs you", with its photo. Pick the product once and it's automatic from then on.
+4. If nobody knows the item, the lights count down while you turn its front to the camera. An AI reads the brand, product and size from that photo.
+5. Anything not in your cart waits on the site under "Needs you", with its photo and what the photo says. Pick the product once and it's automatic from then on.
+
+Choose your store, and pickup or delivery, in Settings to see what's in stock there. That is only information: a scanned item goes into the cart either way.
 
 Kroger's public API can only add to a cart. Wrong items have to be removed in Kroger's own app.
 

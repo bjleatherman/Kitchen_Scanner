@@ -17,7 +17,22 @@ export interface KrogerProduct {
   brand: string | null;
   size: string | null;
   imageUrl: string | null;
+  /** Only meaningful when the search named a store. */
+  stock: StoreStock;
 }
+
+/** What Kroger says about a product at one store. For the yes/no answers, null means it didn't say. */
+export interface StoreStock {
+  /** False when Kroger returned nothing for the product at this store. */
+  listed: boolean;
+  level: string | null;
+  pickup: boolean | null;
+  delivery: boolean | null;
+  /** Sold there, which doesn't mean it is in stock. */
+  in_store: boolean | null;
+}
+
+export interface KrogerStore { id: string; name: string; address: string }
 
 /** Kroger was asked and could not answer. Trying again later is safe. */
 export class KrogerUnavailable extends Error {}
@@ -85,42 +100,61 @@ interface RawProduct {
   upc?: string;
   description?: string;
   brand?: string;
-  items?: { size?: string }[];
+  items?: {
+    size?: string;
+    inventory?: { stockLevel?: string };
+    fulfillment?: { curbside?: boolean; delivery?: boolean; instore?: boolean };
+  }[];
   images?: { perspective?: string; sizes?: { size?: string; url?: string }[] }[];
 }
 
 function toProduct(p: RawProduct): KrogerProduct | null {
   const id = p.upc ?? p.productId;
   if (!id || !p.description) return null;
+  const item = p.items?.[0];
   const image = p.images?.find((i) => i.perspective === "front") ?? p.images?.[0];
   const url = (image?.sizes?.find((s) => s.size === "medium") ?? image?.sizes?.[0])?.url;
   return {
     id,
     name: p.description,
     brand: p.brand ?? null,
-    size: p.items?.[0]?.size ?? null,
+    size: item?.size ?? null,
     imageUrl: url?.startsWith("https://") ? url : null,
+    stock: {
+      listed: true,
+      level: item?.inventory?.stockLevel ?? null,
+      pickup: item?.fulfillment?.curbside ?? null,
+      delivery: item?.fulfillment?.delivery ?? null,
+      in_store: item?.fulfillment?.instore ?? null,
+    },
   };
 }
 
-async function searchProducts(env: Env, params: Record<string, string>): Promise<KrogerProduct[]> {
+/** Asks for a list, as the app. Nothing found is an empty list. */
+async function getList<T>(
+  env: Env, path: string, params: Record<string, string>, what: string, timeoutMs = TIMEOUT_MS,
+): Promise<T[]> {
   const token = await getAppToken(env);
   let res: Response;
   try {
-    res = await callKroger(env, `${API}/products?${new URLSearchParams(params)}`, {
+    res = await callKroger(env, `${API}/${path}?${new URLSearchParams(params)}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
-    throw new KrogerUnavailable("Kroger product search did not respond");
+    throw new KrogerUnavailable(`Kroger ${what} did not respond`);
   }
   if (res.status === 404) return [];
   if (!res.ok) {
     if (res.status === 401) appToken = null;
-    throw new KrogerUnavailable(`Kroger product search error ${res.status}`);
+    throw new KrogerUnavailable(`Kroger ${what} error ${res.status}`);
   }
-  const body = await res.json<{ data?: RawProduct[] }>();
-  return (body.data ?? []).map(toProduct).filter((p) => p !== null);
+  return (await res.json<{ data?: T[] }>()).data ?? [];
+}
+
+async function searchProducts(env: Env, params: Record<string, string>, timeoutMs?: number): Promise<KrogerProduct[]> {
+  const found = await getList<RawProduct>(env, "products", params, "product search", timeoutMs);
+  return found.map(toProduct).filter((p) => p !== null);
 }
 
 /** Returns the product only when Kroger's ID is exactly the one asked for. */
@@ -129,12 +163,47 @@ export async function findExact(env: Env, id: string): Promise<KrogerProduct | n
   return found.find((p) => p.id === id) ?? null;
 }
 
-/** Fuzzy name search. A person must confirm the choice. */
-export async function searchByName(env: Env, term: string): Promise<KrogerProduct[]> {
+/** Stock for each product, all from one store. A product Kroger doesn't return isn't sold there. */
+export async function productsAtStore(env: Env, locationId: string, ids: string[]): Promise<Map<string, StoreStock>> {
+  // Ten at a time, because Kroger returns ten results a page and may ignore a higher limit here.
+  const groups = Array.from({ length: Math.ceil(ids.length / 10) }, (_, i) => ids.slice(i * 10, i * 10 + 10));
+  const found = await Promise.all(
+    groups.map((g) =>
+      // A page is waiting for this, and can do without it.
+      searchProducts(env, { "filter.productId": g.join(","), "filter.locationId": locationId }, 3000),
+    ),
+  );
+  const nowhere: StoreStock = { listed: false, level: null, pickup: null, delivery: null, in_store: null };
+  const byId = new Map(found.flat().map((p) => [p.id, p.stock]));
+  return new Map(ids.map((id) => [id, byId.get(id) ?? nowhere]));
+}
+
+interface RawStore {
+  locationId?: string;
+  name?: string;
+  address?: { addressLine1?: string; city?: string; state?: string; zipCode?: string };
+}
+
+/** Stores of every Kroger-owned chain near a ZIP code, nearest first. */
+export async function findStores(env: Env, zip: string): Promise<KrogerStore[]> {
+  const found = await getList<RawStore>(
+    env, "locations", { "filter.zipCode.near": zip, "filter.radiusInMiles": "25", "filter.limit": "15" }, "store search",
+  );
+  return found.flatMap(({ locationId: id, name, address: a }) =>
+    id && name
+      ? [{ id, name, address: [a?.addressLine1, a?.city, [a?.state, a?.zipCode].filter(Boolean).join(" ")].filter(Boolean).join(", ") }]
+      : [],
+  );
+}
+
+/** Fuzzy name search, of one store if given. A person must confirm the choice. */
+export async function searchByName(env: Env, term: string, locationId?: string): Promise<KrogerProduct[]> {
   // Kroger rejects long search terms; eight words is the limit reported by other projects.
   const words = term.replace(/[^\p{L}\p{N}\s'&.-]/gu, " ").split(/\s+/).filter(Boolean).slice(0, 8);
   if (words.join("").length < 3) return [];
-  return searchProducts(env, { "filter.term": words.join(" "), "filter.limit": "12" });
+  return searchProducts(env, {
+    "filter.term": words.join(" "), "filter.limit": "12", ...(locationId && { "filter.locationId": locationId }),
+  });
 }
 
 // ---- Shopper sign-in and cart: one Kroger account per household ----
@@ -246,6 +315,7 @@ export async function addToCart(
   household: string,
   productId: string,
   quantity: number,
+  how: "pickup" | "delivery",
 ): Promise<CartResult> {
   if (!krogerConfigured(env)) return { status: "failed", detail: "Kroger is not set up yet" };
 
@@ -266,7 +336,7 @@ export async function addToCart(
       res = await callKroger(env, `${API}/cart/add`, {
         method: "PUT",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ items: [{ upc: productId, quantity, modality: "PICKUP" }] }),
+        body: JSON.stringify({ items: [{ upc: productId, quantity, modality: how.toUpperCase() }] }),
         signal: AbortSignal.timeout(8000),
       });
     } catch {

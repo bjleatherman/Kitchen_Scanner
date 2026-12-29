@@ -13,13 +13,21 @@ export const MODES = {
 } as const;
 export type Mode = keyof typeof MODES;
 
-/** Barcodes and names are examples. The ID is the barcode without its check digit, padded to 13. */
+const stock = (stockLevel: string | undefined, curbside = true, delivery = true) =>
+  ({ inventory: stockLevel ? { stockLevel } : undefined, fulfillment: { curbside, delivery, instore: true, shiptohome: false } });
+
+/** Barcodes and names are examples, each with a different answer about stock. No stock means not sold there. The ID is the barcode without its check digit, padded to 13. */
 export const PRODUCTS = [
-  { barcode: "011110417008", id: "0001111041700", name: "Pretend Milk", size: "1 gal" },
-  { barcode: "011110990013", id: "0001111099001", name: "Pretend Paper Towels", size: "6 rolls" },
-  { barcode: "011110990020", id: "0001111099002", name: "Pretend Black Beans", size: "15 oz" },
-  { barcode: "011110990037", id: "0001111099003", name: "Pretend Dish Soap", size: "24 fl oz" },
-  { barcode: "011110990044", id: "0001111099004", name: "Pretend Coffee", size: "12 oz" },
+  { barcode: "011110417008", id: "0001111041700", name: "Pretend Milk", size: "1 gal", stock: stock("HIGH") },
+  { barcode: "011110990013", id: "0001111099001", name: "Pretend Paper Towels", size: "6 rolls", stock: stock("LOW") },
+  { barcode: "011110990020", id: "0001111099002", name: "Pretend Black Beans", size: "15 oz", stock: stock("TEMPORARILY_OUT_OF_STOCK") },
+  { barcode: "011110990037", id: "0001111099003", name: "Pretend Dish Soap", size: "24 fl oz", stock: stock("HIGH", true, false) },
+  { barcode: "011110990044", id: "0001111099004", name: "Pretend Coffee", size: "12 oz", stock: null },
+];
+
+const STORES = [
+  { locationId: "PRETEND1", name: "Pretend Kroger Uptown", address: { addressLine1: "1 Example St", city: "Springfield", state: "OH", zipCode: "45501" } },
+  { locationId: "PRETEND2", name: "Pretend Kroger Riverside", address: { addressLine1: "200 Sample Ave", city: "Springfield", state: "OH", zipCode: "45502" } },
 ];
 
 export interface CartRow { product_id: string; name: string | null; quantity: number }
@@ -69,15 +77,19 @@ export async function startOver(env: Env, household: string): Promise<void> {
     ),
     // Shared by all test households, and only a cache.
     d.prepare("DELETE FROM catalog"),
+    d.prepare("DELETE FROM stock"),
     d.prepare("DELETE FROM pretend_kroger"),
   ]);
 }
 
 const TOKEN = "pretend-";
 
-const asKrogerWrites = (p: (typeof PRODUCTS)[number]) => ({
-  productId: p.id, upc: p.id, description: p.name, brand: "Pretend", items: [{ size: p.size }],
-});
+/** Like Kroger, mentions stock only when asked about a store, and leaves out what that store doesn't sell. */
+const asKrogerWrites = (products: typeof PRODUCTS, atStore: boolean) =>
+  products.filter((p) => p.stock || !atStore).map((p) => ({
+    productId: p.id, upc: p.id, description: p.name, brand: "Pretend",
+    items: [{ size: p.size, ...(atStore && p.stock) }],
+  }));
 
 async function answer(env: Env, url: URL, init: RequestInit, realSearch: boolean): Promise<Response> {
   const mode = await getMode(env);
@@ -97,16 +109,25 @@ async function answer(env: Env, url: URL, init: RequestInit, realSearch: boolean
 
   if (path.endsWith("/products") && (init.method ?? "GET") === "GET") {
     if (mode === "search_down") return new Response(null, { status: 503 });
-    const id = url.searchParams.get("filter.productId");
-    const pretend = PRODUCTS.find((p) => p.id === id);
-    if (pretend) return Response.json({ data: [asKrogerWrites(pretend)] });
-    if (realSearch) return fetch(url, init);
-    if (id) return Response.json({ data: [] });
+    const atStore = url.searchParams.has("filter.locationId");
+    const ids = url.searchParams.get("filter.productId")?.split(",") ?? [];
+    const pretend = asKrogerWrites(PRODUCTS.filter((p) => ids.includes(p.id)), atStore);
+    const others = ids.filter((id) => !PRODUCTS.some((p) => p.id === id));
+    if (ids.length && (!others.length || !realSearch)) return Response.json({ data: pretend });
+    if (realSearch) {
+      if (others.length) url.searchParams.set("filter.productId", others.join(","));
+      const res = await fetch(url, init);
+      if (!pretend.length || !(res.ok || res.status === 404)) return res;
+      const real = res.ok ? (await res.json<{ data?: unknown[] }>()).data : [];
+      return Response.json({ data: [...pretend, ...(real ?? [])] });
+    }
     const words = (url.searchParams.get("filter.term") ?? "").toLowerCase().split(" ");
     const hits = PRODUCTS.filter((p) => words.some((w) => p.name.toLowerCase().includes(w)));
     // Always offer something, so that any item can be identified.
-    return Response.json({ data: (hits.length ? hits : PRODUCTS).map(asKrogerWrites) });
+    return Response.json({ data: asKrogerWrites(hits.length ? hits : PRODUCTS, atStore) });
   }
+
+  if (path.endsWith("/locations")) return realSearch ? fetch(url, init) : Response.json({ data: STORES });
 
   if (path.endsWith("/cart/add")) {
     if (mode === "signed_out") return new Response(null, { status: 401 });

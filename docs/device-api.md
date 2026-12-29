@@ -28,7 +28,7 @@ Answers `{ "token": "64 hex characters" }`, or `400` if the code is wrong, used 
 | --- | --- | --- |
 | `added` | In the Kroger cart, or on your own list | Green |
 | `repeat` | Same barcode within the cooldown | White flash |
-| `needs_you` | Waiting on the site, including when Kroger gave no clear answer | Amber, two low beeps |
+| `needs_you` | Waiting on the site, including when Kroger gave no clear answer | Amber, two low beeps. If `want_photo` is true, the countdown below instead |
 | `queued` | Kroger is down; the site has the scan and retries by itself | Purple |
 | `failed` | Not added; the site says why | Red, one long low beep |
 
@@ -36,12 +36,14 @@ Sending the same `scan_id` again returns the first result and never adds twice. 
 
 ## `PUT /api/device/scans/{scan_id}/photo`
 
-A JPEG of up to 1 MB, sent only when `want_photo` was true. Answers `204`. The photo is deleted once the scan is dealt with, or after 30 days.
+A JPEG of up to 1 MB, sent only when `want_photo` was true. Answers `204`, then the site has an AI read it ([photo-reading.md](photo-reading.md)).
+
+`want_photo` is true when nobody knows the item: no barcode was read, or no database has a name for it. It is false if an earlier scan of the same barcode already has a photo waiting. The photo should show the front of the package, so the board first gives the person `turn_ms` to turn it around. It doesn't ask about a scan that is more than 10 seconds old. The photo is deleted once the scan is dealt with, or after 30 days.
 
 ## `POST /api/device/check-in`
 
 Sent every 5 minutes with `firmware`, `rssi` and `queue_length`. The answer holds this scanner's settings:
 
 ```json
-{ "cooldown_s": 10, "present_mm": 120, "photo_after_ms": 2000, "sound": true }
+{ "cooldown_s": 10, "present_mm": 120, "photo_after_ms": 2000, "turn_ms": 5000, "sound": true }
 ```

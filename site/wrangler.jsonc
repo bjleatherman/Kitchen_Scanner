@@ -22,8 +22,13 @@
     // Kroger name searches, per household, because all customers share one Kroger allowance
     { "name": "LIMIT_SEARCH", "namespace_id": "1003", "simple": { "limit": 20, "period": 60 } }
   ],
+  // Reads product photos. See src/photo-reader/.
+  "ai": { "binding": "AI" },
   "observability": { "enabled": true },
   "vars": {
+    // Which AI reads product photos, tried in this order. The names are in src/photo-reader/models.ts.
+    // The Claude ones are skipped unless the ANTHROPIC_API_KEY secret is set.
+    "PHOTO_READERS": "gemma-4,claude-haiku",
     // The site's own address. The Google and Kroger redirect addresses are built from it.
     "SITE_URL": "https://grocery-scanner.app",
     // From your Google Cloud OAuth client. The ID is public; the secret is not.
@@ -47,7 +52,9 @@
         { "name": "LIMIT_SCANS", "namespace_id": "2002", "simple": { "limit": 60, "period": 60 } },
         { "name": "LIMIT_SEARCH", "namespace_id": "2003", "simple": { "limit": 20, "period": 60 } }
       ],
+      "ai": { "binding": "AI" },
       "vars": {
+        "PHOTO_READERS": "gemma-4,claude-haiku",
         "SITE_URL": "https://test.grocery-scanner.app",
         "GOOGLE_CLIENT_ID": "369594404022-v831tnhonv5uuqrt69vh44sf2jmm81qv.apps.googleusercontent.com",
         // Only people in the ALLOWED_EMAILS secret can sign in.
