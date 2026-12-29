@@ -7,6 +7,7 @@ import type { Env } from "../src/env";
 import worker from "../src/index";
 import { mayUse } from "../src/login";
 import { runScheduled } from "../src/scans";
+import { largerPicture } from "../src/ui";
 
 const env = rawEnv as unknown as Env;
 const ORIGIN = "http://localhost:8787";
@@ -309,6 +310,15 @@ describe("Undo", () => {
     await undo(ann, done);
     expect(await ann.page("/list")).toContain("Milk");
   });
+});
+
+test("larger copies are only asked for where they are known to exist", () => {
+  expect(largerPicture("https://www.kroger.com/product/images/medium/front/0001111041700"))
+    .toBe("https://www.kroger.com/product/images/xlarge/front/0001111041700");
+  expect(largerPicture("https://images.openfoodfacts.org/images/products/000/111/front_en.4.200.jpg"))
+    .toBe("https://images.openfoodfacts.org/images/products/000/111/front_en.4.full.jpg");
+  expect(largerPicture("/scans/abc/photo")).toBeUndefined();
+  expect(largerPicture("https://shop.example/medium/a.jpg")).toBeUndefined();
 });
 
 test("identifying one unknown item goes on to the next, then home", async () => {
