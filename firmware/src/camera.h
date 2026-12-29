@@ -2,7 +2,8 @@
 #include <cstddef>
 #include <cstdint>
 
-// The XIAO Sense's own camera. Only takes photos; it does not read barcodes.
+// The XIAO Sense's own camera. Takes photos. In the camera builds, camera_reader.h also
+// looks for barcodes in them.
 namespace camera {
 
 struct Photo {

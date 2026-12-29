@@ -1,8 +1,10 @@
 // Runs on a computer, not the board: `make test`
 #include <cstdio>
 #include <fstream>
+#include <vector>
 
 #include "barcode.h"
+#include "camera_reads.h"
 #include "scan_gate.h"
 
 static int checks = 0, failures = 0;
@@ -136,6 +138,40 @@ static void testRemembersOnlyRecentCodes() {
   }
 }
 
+// The camera build, looking every 400 ms, with no distance sensor.
+static void testCameraReads() {
+  CameraReads camera;
+  ScanGate gate;
+  uint64_t now = 0;
+  const std::string milk = "0011110417008", soap = "0012345678905";
+  std::vector<ScanGate::Read> got;
+  auto look = [&](int times, const std::string &gtin, bool sure = false) {
+    got.clear();
+    for (int i = 0; i < times * 40; i++, now += 10) {
+      const bool trusted = i % 40 == 0 && !gtin.empty() && camera.trust(now, gtin, sure);
+      gate.onDistance(now, camera.distance(now));
+      if (trusted) got.push_back(gate.onCode(now, gtin));
+    }
+  };
+  using R = ScanGate::Read;
+  look(5, "");
+  look(1, milk);
+  CHECK(got.empty());  // one blurry read is not enough
+  look(3, milk);
+  CHECK((got == std::vector<R>{R::Accepted, R::StillShowing, R::StillShowing}));
+  look(3, "");  // a few pictures where it did not read
+  look(1, milk);
+  CHECK((got == std::vector<R>{R::StillShowing}));
+  look(1, soap, true);  // a square code counts at once
+  CHECK((got == std::vector<R>{R::Accepted}));
+  look(10, "");
+  look(2, milk);
+  CHECK((got == std::vector<R>{R::Repeat}));
+  look(40, "");
+  look(2, milk);
+  CHECK((got == std::vector<R>{R::Accepted}));
+}
+
 int main(int argc, char **argv) {
   testBarcodes(argc > 1 ? argv[1] : "../shared/barcode-vectors.tsv");
   testDropsReadsWithNoItem();
@@ -145,6 +181,7 @@ int main(int argc, char **argv) {
   testPhoto();
   testFlickerAndLostSensor();
   testRemembersOnlyRecentCodes();
+  testCameraReads();
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

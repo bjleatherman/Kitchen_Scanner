@@ -1,0 +1,87 @@
+# Read barcodes with the camera
+
+A stopgap until the scanner module arrives. It needs only the XIAO ESP32-S3 Sense with its camera and antenna attached. The parts for the finished scanner can stay unplugged.
+
+It reads:
+
+- **UPC-A, UPC-E and EAN**, upright or sideways, tilted up to about 10 degrees
+- **GS1 Digital Link QR codes**, the main 2D replacement for UPC, at any angle
+- **GS1 DataMatrix**, the other 2D code in that changeover
+
+QR codes with no product number in them, such as links to a website, are ignored.
+
+It is slower and fussier than the module will be. There is no distance sensor in this build, so **anything readable in view counts as a scan**. Use it on a table, not over the open can.
+
+## The builds
+
+| Build | What it does |
+| --- | --- |
+| `camera-bench` | Prints what it reads and shows the camera's view on a phone. Sends nothing. **Start here.** |
+| `camera-test` | Sends scans to the [test site](test-site.md), with its pretend Kroger cart. |
+| `camera` | Sends scans to the live site. **Items go into your real Kroger cart.** |
+
+## Put it on the board
+
+These steps are for Windows PowerShell.
+
+1. In VS Code, install the **PlatformIO IDE** extension and wait for it to finish setting up. Then open a new PowerShell terminal in the repository folder.
+2. Plug in the board over USB and run:
+
+   ```powershell
+   cd firmware
+   $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
+   & $pio run -e camera-bench -t upload
+   & $pio device monitor
+   ```
+
+   The first build is slow because it downloads the compiler and libraries. Press Ctrl+C to leave the monitor.
+
+If the upload can't find the board, unplug it, hold the small **BOOT** button while plugging it back in, and upload again. Then press **RESET**.
+
+## Find the distance that works
+
+The monitor prints a line like this every 2 seconds:
+
+```
+looking: 1.8 pictures/s, 430 ms each, sharpness 210
+```
+
+1. Join the Wi-Fi network **Kitchen Camera** on your phone, with the password shown in the monitor. Stay connected if the phone warns that it has no internet.
+2. Open <http://192.168.4.1>. If the monitor has already scrolled past the password, press RESET. It changes each time.
+3. In bright light, hold a package still about 25 cm from the camera, then slowly bring it closer. Watch where the bars look sharpest. Sharpness is only comparable for the same package.
+4. A read shows up as `READ 0011110417008 (striped code)`, on the phone too.
+
+Tilt shiny packages slightly so the light doesn't reflect into the camera.
+
+## If nothing reads
+
+The camera's focus is fixed, probably for things farther away. A UPC needs its thinnest bars to stay separate in the picture.
+
+- **Bars are sharp but small:** bring the package closer.
+- **Bars are blurry up close and tiny when sharp:** the lens needs refocusing. On most of these camera modules the lens is a small threaded barrel, lightly glued. Turning it counterclockwise, a fraction of a turn at a time, focuses closer. **This can break the camera**, and far-away things will then be blurry. Watch the preview while you turn it, and stop when a package at about 12 cm is sharp.
+- **A big QR code reads but a UPC doesn't:** that is also a focus problem.
+
+## Use it for real
+
+1. On the site you want ([test](https://test.grocery-scanner.app) or [live](https://grocery-scanner.app)), open **Settings**, then **Add a scanner**, to get a code.
+2. Upload the matching build:
+
+   ```powershell
+   & $pio run -e camera-test -t upload
+   & $pio device monitor
+   ```
+
+3. On a phone, join the Wi-Fi network **Kitchen Scanner** and fill in the page that opens.
+
+The board's own small light stands in for the light strip:
+
+| Light | Meaning |
+| --- | --- |
+| Short flash | Barcode read |
+| On for 2 seconds | Added |
+| Fast blinking | Needs you, saved for later, or failed. The monitor says which. |
+| Slow blinking | Setup mode, or the camera is missing |
+
+To switch between the test and live sites, upload the other build, hold **BOOT** for 3 seconds, and pair again with a code from that site.
+
+The same barcode is ignored for 10 seconds, as usual.

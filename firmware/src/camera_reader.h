@@ -1,0 +1,27 @@
+#pragma once
+#include <cstdint>
+#include <string>
+
+// Reads barcodes with the board's own camera, until the scanner module arrives. Slower and
+// fussier than the module: it needs good light, a sharp picture and a steady hand.
+// UNTESTED on a real board.
+namespace camera_reader {
+
+// Call after camera::begin(). Returns false if memory is short.
+bool begin();
+
+struct Read {
+  char gtin[15];
+  bool sure;  // see decode.h
+};
+// Returns true when a picture had a product barcode in it.
+bool next(Read &read);
+
+struct Status {
+  uint32_t pictures = 0;  // since start
+  uint32_t lastMs = 0;    // time spent on the last picture
+  uint32_t sharpness = 0; // higher is sharper. Only compare pictures of the same thing.
+};
+Status status();
+
+}  // namespace camera_reader

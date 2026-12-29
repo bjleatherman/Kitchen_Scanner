@@ -32,6 +32,15 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] Setup mode: the page opens by itself on iPhone and Android, and pairing works.
 - [ ] Light colors and beep tones suit the kitchen.
 
+## Reading barcodes with the camera (temporary)
+
+The `camera` builds pass on drawn pictures and in an emulator, never on a real board.
+
+- [ ] The lens is sharp enough at some distance for a normal UPC. If not, see [the focus notes](camera-reader.md#if-nothing-reads).
+- [ ] How long a picture takes to search (`camera-bench` prints it).
+- [ ] The preview page works on a phone.
+- [ ] No wrong reads over about 50 packages. Striped codes need two pictures that agree.
+
 ## Known gaps
 
 - Scans waiting for Wi-Fi are kept in memory, so cutting the power or entering setup mode loses them.

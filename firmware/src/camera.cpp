@@ -30,9 +30,15 @@ bool begin() {
   c.pin_pclk = 13;
   c.xclk_freq_hz = 20000000;
   c.pixel_format = PIXFORMAT_JPEG;
+#ifdef CAMERA_READER
+  c.frame_size = FRAMESIZE_UXGA;  // 1600 x 1200, because a barcode's thinnest bars need 2 pixels
+  c.jpeg_quality = 10;
+  c.fb_count = 3;  // one to fill, one being searched, one for take()
+#else
   c.frame_size = FRAMESIZE_SVGA;  // 800 x 600
   c.jpeg_quality = 12;
   c.fb_count = 2;
+#endif
   c.fb_location = CAMERA_FB_IN_PSRAM;
   c.grab_mode = CAMERA_GRAB_LATEST;  // the newest frame, not one from before the scan
   working = esp_camera_init(&c) == ESP_OK;

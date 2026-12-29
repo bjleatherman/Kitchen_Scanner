@@ -10,6 +10,7 @@ constexpr int PIN_I2C_SCL = 6;       // D5
 constexpr int PIN_BUZZER = 43;       // D6
 constexpr int PIN_LIGHTS = 44;       // D7
 constexpr int PIN_BOOT_BUTTON = 0;   // on the board; hold it for setup mode
+constexpr int PIN_BOARD_LED = 21;    // on the board, lit when low; used by the camera build
 // D2 is spare. D8 to D10 are shared with the microSD slot.
 
 constexpr int LIGHT_COUNT = 8;

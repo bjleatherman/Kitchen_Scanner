@@ -4,16 +4,54 @@
 
 #include "barcode.h"
 #include "camera.h"
+#include "camera_reader.h"
+#include "camera_reads.h"
 #include "config.h"
 #include "distance.h"
 #include "feedback.h"
+#include "preview.h"
 #include "saved.h"
 #include "scan_gate.h"
 #include "scanner.h"
 #include "setup_portal.h"
 #include "uploader.h"
 
-#ifdef BENCH_SCANNER_ONLY
+#if defined(BENCH_SCANNER_ONLY) && defined(CAMERA_READER)
+
+// Prints every read and shows the camera's view on a phone. Never joins your Wi-Fi.
+static bool working = false;
+
+void setup() {
+  Serial.begin(115200);
+  delay(2000);  // time for the computer to notice the port, so the first lines are not lost
+  working = camera::begin() && camera_reader::begin();
+  preview::begin();
+}
+
+void loop() {
+  static uint32_t lastReport = 0, lastPictures = 0;
+  static std::string lastRead;
+  camera_reader::Read read;
+  if (working && camera_reader::next(read)) {
+    lastRead = read.gtin;
+    Serial.printf("%8lu ms  READ %s (%s)\n", millis(), read.gtin, read.sure ? "square code" : "striped code");
+  }
+  if (millis() - lastReport >= 2000) {
+    const camera_reader::Status s = camera_reader::status();
+    if (working) {
+      Serial.printf("looking: %.1f pictures/s, %lu ms each, sharpness %lu\n",
+                    (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.sharpness);
+    } else {
+      Serial.println("Camera not found. Unplug the board and press the camera board firmly onto it.");
+    }
+    lastPictures = s.pictures;
+    lastReport = millis();
+  }
+  preview::update(lastRead);
+  delay(1);
+}
+
+#elif defined(BENCH_SCANNER_ONLY)
 
 // Prints every read, to check the scanner's range and speed before buying the other parts.
 void setup() {
@@ -40,6 +78,19 @@ using feedback::Event;
 static ScanGate gate;
 static bool sensorWorking = false;
 static std::string photoOnlyScan;  // sent for the item now in view, if its barcode would not read
+
+#ifdef CAMERA_READER
+static CameraReads cameraReads;
+static const char *nameOf(Event event) {
+  switch (event) {
+    case Event::Added: return "added";
+    case Event::Repeat: return "ignored, scanned a moment ago";
+    case Event::NeedsYou: return "needs you on the site";
+    case Event::Saved: return "saved, will be sent again later";
+    default: return "failed";
+  }
+}
+#endif
 
 static uint64_t nowMs() { return esp_timer_get_time() / 1000; }
 
@@ -83,16 +134,30 @@ void setup() {
     setup_portal::run(problem);
   }
 
+#ifdef CAMERA_READER
+  sensorWorking = camera::begin() && camera_reader::begin();
+  if (!sensorWorking) log_e("Camera not found, so nothing can be scanned.");
+#else
   scanner::begin();
   sensorWorking = distance::begin();
   if (!sensorWorking) log_e("Distance sensor not found, so no scans will be accepted. Check its wiring.");
   if (!camera::begin()) log_e("Camera not found. Scans still work, without photos.");
+#endif
   uploader::begin();
 }
 
 void loop() {
   watchBootButton();
 
+#ifdef CAMERA_READER
+  camera_reader::Read read;
+  const bool trusted = sensorWorking && camera_reader::next(read) && cameraReads.trust(nowMs(), read.gtin, read.sure);
+  gate.onDistance(nowMs(), cameraReads.distance(nowMs()));
+  if (trusted) {
+    Serial.printf("Read %s\n", read.gtin);
+    onCode(read.gtin);
+  }
+#else
   int mm;
   if (sensorWorking && distance::read(mm)) gate.onDistance(nowMs(), mm);
   gate.tick(nowMs());
@@ -100,6 +165,7 @@ void loop() {
 
   std::string raw;
   if (scanner::read(raw)) onCode(raw);
+#endif
 
   if (gate.photoDue(nowMs())) {
     camera::Photo photo = camera::take();
@@ -115,7 +181,12 @@ void loop() {
     feedback::setSound(settings.sound);
   }
   Event event;
-  if (uploader::nextResult(event)) feedback::show(event);
+  if (uploader::nextResult(event)) {
+    feedback::show(event);
+#ifdef CAMERA_READER
+    Serial.printf("Site: %s\n", nameOf(event));
+#endif
+  }
 
   feedback::setBase(!sensorWorking || uploader::refused() ? feedback::Base::Broken
                     : gate.itemPresent()                  ? feedback::Base::ItemSeen

@@ -19,6 +19,7 @@ Base base = Base::Connecting;
 uint32_t shown = 0xFFFFFFFF;
 uint32_t eventColor = 0;
 uint32_t eventStart = 0, eventLength = 0;
+bool trouble = false;  // the last event was bad news
 
 Tone tones[3];
 int toneCount = 0, toneAt = 0;
@@ -62,12 +63,17 @@ void begin() {
   lights.show();
   ledcAttach(PIN_BUZZER, 2000, 10);
   ledcWriteTone(PIN_BUZZER, 0);
+#ifdef CAMERA_READER
+  pinMode(PIN_BOARD_LED, OUTPUT);
+  digitalWrite(PIN_BOARD_LED, HIGH);
+#endif
 }
 
 void setSound(bool on) { soundOn = on; }
 void setBase(Base next) { base = next; }
 
 void show(Event event) {
+  trouble = event == Event::NeedsYou || event == Event::Saved || event == Event::Failed;
   switch (event) {
     case Event::CodeRead:
       light(rgb(0, 90, 0), 150);
@@ -96,6 +102,13 @@ void update() {
     ledcWriteTone(PIN_BUZZER, toneAt < toneCount ? tones[toneAt].hz : 0);
   }
   if (eventLength && now - eventStart >= eventLength) eventLength = 0;
+#ifdef CAMERA_READER
+  // For a bare board: steady for good news, blinking fast for bad news, and
+  // blinking slowly in setup mode or when the camera is missing.
+  const bool attention = base == Base::Setup || base == Base::Broken;
+  const bool lit = eventLength ? !(trouble && now / 120 % 2) : attention && now / 500 % 2;
+  digitalWrite(PIN_BOARD_LED, lit ? LOW : HIGH);
+#endif
   const uint32_t color = eventLength ? eventColor : baseColor();
   if (color != shown) {
     shown = color;

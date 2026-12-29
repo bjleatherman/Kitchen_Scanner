@@ -1,0 +1,139 @@
+// Checks barcode reading on drawn pictures that are tilted, blurred and noisy like the camera's.
+// Needs zxing-cpp, which `pio run -e camera` downloads. Run with `make test-decode`.
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <random>
+
+#include "../src/decode.h"
+#include "codes.h"
+
+static int checks = 0, failures = 0;
+
+static void check(bool ok, const char *what) {
+  checks++;
+  if (!ok) {
+    failures++;
+    std::printf("FAILED: %s\n", what);
+  }
+}
+
+struct Picture {
+  int width, height;
+  std::vector<uint8_t> pixels;
+};
+
+// `dark(x, y)` gives the code in modules, with 0,0 in its top left corner.
+static Picture draw(int width, int height, double cols, double rows, std::function<bool(double, double)> dark,
+                    double pixelsPerModule, double degrees, double blurModules, double noise) {
+  constexpr double QUIET = 9;
+  const double a = degrees * M_PI / 180, c = std::cos(a), s = std::sin(a);
+  std::vector<float> image(width * height);
+  for (int y = 0; y < height; y++) {
+    for (int x = 0; x < width; x++) {
+      double sum = 0;
+      for (const double sy : {-.25, .25}) {
+        for (const double sx : {-.25, .25}) {
+          const double dx = (x + sx - width / 2) / pixelsPerModule, dy = (y + sy - height / 2) / pixelsPerModule;
+          const double u = dx * c + dy * s + cols / 2, v = -dx * s + dy * c + rows / 2;
+          const bool label = u > -QUIET && u < cols + QUIET && v > -QUIET && v < rows + QUIET;
+          const bool ink = u >= 0 && u < cols && v >= 0 && v < rows && dark(u, v);
+          sum += ink ? 45 : label ? 190 : 110;
+        }
+      }
+      image[y * width + x] = sum / 4;
+    }
+  }
+  const double sigma = blurModules * pixelsPerModule;
+  const int r = std::ceil(sigma * 3);
+  std::vector<float> weights;
+  float total = 0;
+  for (int i = -r; i <= r; i++) weights.push_back(sigma > 0 ? std::exp(-i * i / (2 * sigma * sigma)) : 1);
+  for (float w : weights) total += w;
+  for (const bool across : {true, false}) {
+    std::vector<float> from = image;
+    for (int y = 0; y < height; y++) {
+      for (int x = 0; x < width; x++) {
+        float sum = 0;
+        for (int i = -r; i <= r; i++) {
+          const int px = across ? std::min(std::max(x + i, 0), width - 1) : x;
+          const int py = across ? y : std::min(std::max(y + i, 0), height - 1);
+          sum += weights[i + r] * from[py * width + px];
+        }
+        image[y * width + x] = sum / total;
+      }
+    }
+  }
+  static std::mt19937 random(1);
+  std::normal_distribution<float> grain(0, noise);
+  Picture p{width, height, std::vector<uint8_t>(width * height)};
+  for (size_t i = 0; i < image.size(); i++) p.pixels[i] = std::min(255.f, std::max(0.f, image[i] + grain(random)));
+  return p;
+}
+
+static std::string upcBars(const std::string &digits) {
+  static const char *L[] = {"0001101", "0011001", "0010011", "0111101", "0100011",
+                            "0110001", "0101111", "0111011", "0110111", "0001011"};
+  std::string bars = "101";
+  for (int i = 0; i < 12; i++) {
+    if (i == 6) bars += "01010";
+    for (const char *b = L[digits[i] - '0']; *b; b++) bars += i < 6 ? *b : *b == '0' ? '1' : '0';
+  }
+  return bars + "101";
+}
+
+static Picture upc(const std::string &digits, double ppm, double degrees, double blur) {
+  const std::string bars = upcBars(digits);
+  return draw(800, 600, 95, 70, [&](double x, double) { return bars[int(x)] == '1'; }, ppm, degrees, blur, 5);
+}
+
+static Picture square(const std::vector<std::string> &code, double ppm, double degrees, double blur) {
+  return draw(800, 600, code[0].size(), code.size(), [&](double x, double y) { return code[int(y)][int(x)] == '#'; },
+              ppm, degrees, blur, 5);
+}
+
+static decode::Read stripes(const Picture &p) { return decode::stripes(p.pixels.data(), p.width, p.height); }
+static decode::Read squares(const Picture &p) {
+  return decode::squares(p.pixels.data(), p.width, p.height, p.width);
+}
+
+int main(int argc, char **) {
+  const std::string gtin = "0012345678905";
+  for (const double degrees : {0., 4., -8., 90., 180.}) {
+    const auto read = stripes(upc("012345678905", 3, degrees, .25));
+    check(read.gtin == gtin && !read.sure, "UPC-A");
+  }
+  for (const double degrees : {0., 20., 45., 180.}) {
+    const auto read = squares(square(GS1_QR, 4, degrees, .25));
+    check(read.gtin == gtin && read.sure, "GS1 QR");
+    check(squares(square(GS1_DATAMATRIX, 5, degrees, .25)).gtin == gtin, "GS1 DataMatrix");
+  }
+  check(squares(square(AD_QR, 5, 0, .2)).gtin.empty(), "a QR code with no product number is skipped");
+  check(stripes(upc("012345678904", 3, 0, .2)).gtin.empty(), "a wrong check digit is refused");
+
+  if (argc > 1) {  // any argument: how much blur is too much, and how often a read is wrong
+    std::mt19937 random(2);
+    for (const double ppm : {1.5, 2., 3., 4.}) {
+      for (const double blur : {.2, .3, .4, .5, .6}) {
+        int right = 0, wrong = 0, qr = 0;
+        const int tries = 12;
+        for (int i = 0; i < tries; i++) {
+          std::string digits;
+          int sum = 0;
+          for (int d = 0; d < 11; d++) {
+            digits += char('0' + random() % 10);
+            sum += (digits.back() - '0') * (d % 2 ? 1 : 3);
+          }
+          digits += char('0' + (10 - sum % 10) % 10);
+          const auto read = stripes(upc(digits, ppm, int(random() % 17) - 8, blur));
+          right += read.gtin == "0" + digits;
+          wrong += !read.gtin.empty() && read.gtin != "0" + digits;
+          qr += squares(square(GS1_QR, ppm, random() % 360, blur)).gtin == gtin;
+        }
+        std::printf("%.1f px, blur %.1f: UPC %d right, %d wrong; QR %d right, of %d\n", ppm, blur, right, wrong, qr, tries);
+      }
+    }
+  }
+  std::printf("%d checks, %d failed\n", checks, failures);
+  return failures ? 1 : 0;
+}

@@ -70,6 +70,8 @@ cd firmware
 pio run -e bench -t upload && pio device monitor
 ```
 
+**With no scanner module yet**, the board can read barcodes with its own camera. See [Read barcodes with the camera](camera-reader.md).
+
 **When everything is wired up:**
 
 ```sh
