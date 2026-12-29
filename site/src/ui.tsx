@@ -82,6 +82,7 @@ export const Page: FC<PageOptions & { title: string; path: string; children?: Ch
         <link rel="apple-touch-icon" href="/icon-192.png" />
         <link rel="manifest" href="/manifest.webmanifest" />
         <script src="/app.js" defer />
+        <script src="/zoom.js" defer />
       </head>
       <body class={p.signedOut ? "signed-out" : undefined}>
         <header>
@@ -139,9 +140,25 @@ export const Confirm: FC<{ label: string; question: string; action: string; yes:
   </details>
 );
 
+/** Kroger and Open Food Facts keep a larger copy of each picture at a predictable address. */
+export function largerPicture(src: string): string | undefined {
+  const larger = src
+    .replace(/^(https:\/\/www\.kroger\.com\/product\/images\/)(?:thumbnail|small|medium|large)\//, "$1xlarge/")
+    .replace(/^(https:\/\/images\.openfoodfacts\.org\/.+)\.\d+\.jpg$/, "$1.full.jpg");
+  return larger === src ? undefined : larger;
+}
+
+/** A picture that opens full screen when tapped. See public/zoom.js. */
+export const Zoom: FC<{ src: string; name: string | null; children: Child }> = ({ src, name, children }) => (
+  <a class="zoom" href={src} data-full={largerPicture(src)} data-name={name ?? undefined} aria-label={`Enlarge picture${name ? ` of ${name}` : ""}`}>
+    {children}
+    <span class="magnifier"><Icon name="search" /></span>
+  </a>
+);
+
 /** An item's picture, or a coloured tile with its first letter. */
 export const Thumb: FC<{ src: string | null; name: string | null }> = ({ src, name }) => {
-  if (src) return <img class="thumb" src={src} alt="" loading="lazy" />;
+  if (src) return <Zoom src={src} name={name}><img class="thumb" src={src} alt="" loading="lazy" /></Zoom>;
   const hue = [...(name ?? "")].reduce((n, ch) => n + ch.charCodeAt(0), 0) % 5;
   return (
     <span class={name ? `thumb hue${hue}` : "thumb"} aria-hidden="true">
