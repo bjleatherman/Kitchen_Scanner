@@ -4,6 +4,7 @@ import { DAY, MINUTE, type Env } from "./env";
 import { addToCart, findExact, krogerConfigured, KrogerUnavailable, type KrogerProduct } from "./kroger";
 import { lookUpName } from "./names";
 import type { Scanner } from "./scanners";
+import { forgetOldStock, getStore } from "./stock";
 
 // Every query on scans, items, store_products and scan_photos must filter by household_id.
 
@@ -22,6 +23,7 @@ export interface Scan {
   product_id: string | null;
   product_name: string | null;
   updated_at: number;
+  bought_at: number | null;
 }
 
 export interface NewScan {
@@ -177,7 +179,8 @@ async function add(
   product: { id: string; name: string },
   quantity = 1,
 ): Promise<Outcome> {
-  return { ...(await addToCart(env, household, product.id, quantity)), product };
+  const how = (await getStore(env, household))?.fulfillment ?? "pickup";
+  return { ...(await addToCart(env, household, product.id, quantity, how)), product };
 }
 
 export interface Picked { id: string; name: string; size: string | null }
@@ -354,6 +357,7 @@ export async function runScheduled(env: Env): Promise<void> {
     env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now),
     env.DB.prepare("DELETE FROM invites WHERE expires_at < ?").bind(now),
     env.DB.prepare("DELETE FROM pairing_codes WHERE expires_at < ?").bind(now),
+    forgetOldStock(env),
   ]);
 
   // Longest untouched first, so one household's backlog cannot starve the others.

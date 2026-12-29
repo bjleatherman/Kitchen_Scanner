@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "./env";
 import { fillInName, getScan, receiveScan, type ScanStatus } from "./scans";
 import { findByToken, pair, type Scanner } from "./scanners";
+import { warmStock } from "./stock";
 
 // What the board and the site say to each other. Documented in docs/device-api.md.
 
@@ -66,6 +67,10 @@ deviceApi.post("/scans", async (c) => {
   }
   if (scan.status === "needs_you" && scan.gtin) {
     c.executionCtx.waitUntil(fillInName(c.env, scan.gtin));
+  }
+  // After the answer, so that it never slows the scanner down.
+  if (scan.status === "added") {
+    c.executionCtx.waitUntil(warmStock(c.env, scan.household_id, scan.product_id));
   }
   return c.json({
     scan_id: scan.id,
