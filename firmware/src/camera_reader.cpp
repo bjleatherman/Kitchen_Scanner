@@ -20,7 +20,7 @@ constexpr int STRIP_BYTES = MAX_WIDTH * 16 * 2;  // the decoder hands over 8 or 
 uint8_t *gray, *half, *strip;
 int width = 0, height = 0;
 QueueHandle_t reads;
-std::atomic<uint32_t> pictures{0}, lastMs{0}, sharpness{0};
+std::atomic<uint32_t> pictures{0}, lastMs{0}, unpackMs{0}, stripesMs{0}, sharpness{0};
 
 // Unpacks the camera's JPEG, keeping only the brightness.
 bool unpack(uint8_t *jpeg, size_t size) {
@@ -69,17 +69,36 @@ uint32_t measureSharpness() {
   return spread > 0 ? steps * 1000 / spread : 0;
 }
 
-decode::Read search(bool closeUp) {
-  decode::Read read = decode::stripes(gray, width, height);
-  if (!read.gtin.empty()) return read;
-  // Searching the whole picture for square codes takes too much memory and time. Take turns
-  // between its middle in full detail, for small codes, and all of it at half size.
+// The camera sets its brightness for the whole picture, so a bright room behind a package leaves
+// the package dark. This nudges it until a white label in the middle comes out light gray.
+void adjustBrightness() {
+  const int light = decode::middleRange(gray, width, height).light;
+  const int step = light < 140 ? 1 : light > 235 ? -1 : 0;
+  sensor_t *sensor = esp_camera_sensor_get();
+  // The camera refuses a level past its limit, and stays at the last one.
+  if (step && sensor) sensor->set_ae_level(sensor, sensor->status.ae_level + step);
+}
+
+void halve() {
   const int w = width / 2, h = height / 2;
-  if (closeUp) return decode::squares(gray + (h / 2) * width + w / 2, w, h, width);
   for (int y = 0; y < h; y++) {
     const uint8_t *a = gray + 2 * y * width, *b = a + width;
     for (int x = 0; x < w; x++) half[y * w + x] = (a[2 * x] + a[2 * x + 1] + b[2 * x] + b[2 * x + 1]) / 4;
   }
+}
+
+decode::Read search(uint32_t turn) {
+  const uint32_t start = millis();
+  decode::Read read = decode::stripes(gray, width, height);
+  if (read.gtin.empty()) read = decode::stripesInGrain(gray, width, height, false);
+  if (read.gtin.empty()) read = decode::stripesInGrain(gray, width, height, true);
+  stripesMs = millis() - start;
+  if (!read.gtin.empty()) return read;
+  // Searching the whole picture for square codes takes too much memory and time. Take turns
+  // between its middle in full detail, for small codes, and all of it at half size.
+  const int w = width / 2, h = height / 2;
+  if (turn % 2) return decode::squares(gray + (h / 2) * width + w / 2, w, h, width);
+  halve();
   return decode::squares(half, w, h, w);
 }
 
@@ -94,9 +113,11 @@ void run(void *) {
     const bool ok = unpack(frame->buf, frame->len);
     esp_camera_fb_return(frame);
     if (ok) {
+      unpackMs = millis() - start;
       sharpness = measureSharpness();
+      adjustBrightness();
       try {
-        const decode::Read found = search(pictures % 2);
+        const decode::Read found = search(pictures);
         if (!found.gtin.empty()) {
           Read read = {};
           strlcpy(read.gtin, found.gtin.c_str(), sizeof read.gtin);
@@ -128,7 +149,7 @@ bool begin() {
 }
 
 bool next(Read &read) { return xQueueReceive(reads, &read, 0) == pdTRUE; }
-Status status() { return {pictures, lastMs, sharpness}; }
+Status status() { return {pictures, lastMs, unpackMs, stripesMs, sharpness}; }
 
 }  // namespace camera_reader
 #endif

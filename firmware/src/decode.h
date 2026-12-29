@@ -13,8 +13,18 @@ struct Read {
   bool sure = false;
 };
 
+// The darkest and lightest parts of the middle of the picture, leaving out the odd speck.
+struct Range {
+  int dark, light;
+};
+Range middleRange(const uint8_t *gray, int width, int height);
+
 // UPC-A, UPC-E, EAN-13 and EAN-8, straight or sideways.
 Read stripes(const uint8_t *gray, int width, int height);
+
+// The same for a dark, grainy or slightly blurred picture. It averages the grain away along the
+// bars, so it needs to know if they run up and down or sideways. Tilt it copes with: 5 degrees.
+Read stripesInGrain(const uint8_t *gray, int width, int height, bool sideways);
 
 // GS1 QR codes and GS1 DataMatrix, the 2D codes that are replacing UPC. Other QR codes are skipped.
 Read squares(const uint8_t *gray, int width, int height, int rowBytes);

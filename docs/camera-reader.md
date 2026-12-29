@@ -50,14 +50,14 @@ If the upload can't find the board, unplug it, hold the small **BOOT** button wh
 
 ## Check the parts
 
-Each time `camera-bench` starts, it tests the lights and buzzer: green, then amber with two beeps, then red with a long low beep. Three loud beeps follow. After that the lights are dim white, turn blue when the distance sensor sees something within 12 cm, and flash green with a beep on every read. Blinking red means the camera didn't start; the monitor repeats the reason every 2 seconds. If the test colors come out mixed, or the last two lights stay dark, change `LIGHTS_HAVE_WHITE` in `firmware/include/config.h`: true for an RGBW stick, false for RGB. Any part you haven't connected is skipped.
+Each time `camera-bench` starts, it tests the lights and buzzer: green, then amber with two beeps, then red with a long low beep. Three loud beeps follow. After that the lights are dim white, turn bright white when the distance sensor sees something within 25 cm, to light up the barcode, and flash green with a beep on every read. Blinking red means the camera didn't start; the monitor repeats the reason every 2 seconds. If the test colors come out mixed, or the last two lights stay dark, change `LIGHTS_HAVE_WHITE` in `firmware/include/config.h`: true for an RGBW stick, false for RGB. Any part you haven't connected is skipped.
 
 ## Find the distance that works
 
 The monitor prints a line like this every 2 seconds:
 
 ```
-looking: 1.0 pictures/s, 1000 ms each, sharpness 210, focus fixed
+looking: 1.0 pictures/s, 1000 ms each (450 unpacking, 200 on UPCs), sharpness 210, focus fixed, camera 2640
 ```
 
 The line below it shows the distance sensor's reading, or says there isn't one.
@@ -68,6 +68,8 @@ The line below it shows the distance sensor's reading, or says there isn't one.
 4. A read shows up as `READ 0011110417008 (striped code)`, on the phone too.
 
 Tilt shiny packages slightly so the light doesn't reflect into the camera.
+
+Point the light strip at the package and keep it out of the camera's view. Block bright windows or lamps behind the package. If the bars look soft, move the package **back**: a sharp barcode a third as wide as the picture reads better than a blurry one that fills it.
 
 ## If nothing reads
 

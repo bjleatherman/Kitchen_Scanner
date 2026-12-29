@@ -20,6 +20,8 @@ bool next(Read &read);
 struct Status {
   uint32_t pictures = 0;  // since start
   uint32_t lastMs = 0;    // time spent on the last picture
+  uint32_t unpackMs = 0;  // the part of that before searching
+  uint32_t stripesMs = 0; // the part spent on UPC and EAN
   uint32_t sharpness = 0; // higher is sharper. Only compare pictures of the same thing.
 };
 Status status();

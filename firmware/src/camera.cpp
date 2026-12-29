@@ -8,6 +8,19 @@
 
 namespace camera {
 namespace {
+// Sets the brightness by the middle of the picture, where the package is, and turns the picture
+// the right way round. Neither matters to a barcode in good light, but photos are for people.
+void prepare(sensor_t *sensor) {
+  const uint16_t pid = sensor->id.PID;
+  if (pid == OV3660_PID || pid == OV5640_PID) {
+    // How much each part of the picture counts, 4 across and 4 down, two to a register.
+    const uint8_t weights[] = {0x11, 0x11, 0x81, 0x18, 0x81, 0x18, 0x11, 0x11};
+    for (int i = 0; i < 8; i++) sensor->set_reg(sensor, 0x5688 + i, 0xFF, weights[i]);
+  }
+  // This one starts out mirrored.
+  if (pid == OV3660_PID) sensor->set_hmirror(sensor, !sensor->status.hmirror);
+}
+
 bool working = false;
 String why;  // the reason it did not start
 
@@ -102,6 +115,7 @@ bool begin() {
   working = error == ESP_OK;
   if (working) {
     Serial.printf("Camera found, sensor 0x%x\n", esp_camera_sensor_get()->id.PID);
+    prepare(esp_camera_sensor_get());
     focus::begin();
   } else {
     why = text("Camera failed to start: %s\n", esp_err_to_name(error));

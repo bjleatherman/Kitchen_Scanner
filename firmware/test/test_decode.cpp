@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <functional>
 #include <random>
+#include <string>
 
 #include "../src/decode.h"
 #include "codes.h"
@@ -25,7 +26,7 @@ struct Picture {
 
 // `dark(x, y)` gives the code in modules, with 0,0 in its top left corner.
 static Picture draw(int width, int height, double cols, double rows, std::function<bool(double, double)> dark,
-                    double pixelsPerModule, double degrees, double blurModules, double noise) {
+                    double pixelsPerModule, double degrees, double blurModules, double noise, double light = 1) {
   constexpr double QUIET = 9;
   const double a = degrees * M_PI / 180, c = std::cos(a), s = std::sin(a);
   std::vector<float> image(width * height);
@@ -41,7 +42,7 @@ static Picture draw(int width, int height, double cols, double rows, std::functi
           sum += ink ? 45 : label ? 190 : 110;
         }
       }
-      image[y * width + x] = sum / 4;
+      image[y * width + x] = sum / 4 * light;
     }
   }
   const double sigma = blurModules * pixelsPerModule;
@@ -97,6 +98,12 @@ static decode::Read squares(const Picture &p) {
   return decode::squares(p.pixels.data(), p.width, p.height, p.width);
 }
 
+// Like a label with a bright room behind it: a quarter of the usual light, and plenty of grain.
+static Picture darkUpc(const std::string &digits, double degrees) {
+  const std::string bars = upcBars(digits);
+  return draw(800, 600, 95, 70, [&](double x, double) { return bars[int(x)] == '1'; }, 4, degrees, .3, 7, .25);
+}
+
 int main(int argc, char **) {
   const std::string gtin = "0012345678905";
   for (const double degrees : {0., 4., -8., 90., 180.}) {
@@ -110,6 +117,13 @@ int main(int argc, char **) {
   }
   check(squares(square(AD_QR, 5, 0, .2)).gtin.empty(), "a QR code with no product number is skipped");
   check(stripes(upc("012345678904", 3, 0, .2)).gtin.empty(), "a wrong check digit is refused");
+
+  for (const double degrees : {0., 4., 90., 94., 180.}) {
+    const Picture p = darkUpc("012345678905", degrees);
+    check(stripes(p).gtin.empty(), "a dark, grainy UPC-A needs the grain removed");
+    const bool sideways = degrees == 90 || degrees == 94;
+    check(decode::stripesInGrain(p.pixels.data(), p.width, p.height, sideways).gtin == gtin, "dark, grainy UPC-A");
+  }
 
   if (argc > 1) {  // any argument: how much blur is too much, and how often a read is wrong
     std::mt19937 random(2);

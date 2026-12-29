@@ -49,7 +49,11 @@ uint32_t baseColor() {
     case Base::Connecting: return rgb(10, 0, 14);
     case Base::Setup: return millis() / 500 % 2 ? rgb(0, 20, 60) : 0;
     case Base::Ready: return rgb(6, 6, 6);
+#ifdef CAMERA_READER
+    case Base::ItemSeen: return LIGHTS_HAVE_WHITE ? 120u << 24 : rgb(90, 90, 90);  // lights up the barcode
+#else
     case Base::ItemSeen: return rgb(0, 0, 60);
+#endif
     case Base::Broken: return millis() / 500 % 2 ? rgb(60, 0, 0) : 0;
   }
   return 0;

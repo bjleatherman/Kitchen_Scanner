@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_camera.h>
 #include <esp_timer.h>
 
 #include "barcode.h"
@@ -24,7 +25,7 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 // Prints every read and shows the camera's view on a phone. Never joins your Wi-Fi.
 static bool working = false, hasDistance = false;
-constexpr int CLOSE_MM = 120;  // the lights turn blue, like a finished scanner on its usual setting
+constexpr int CLOSE_MM = 250;  // the lights turn white, to light up the barcode
 
 void setup() {
   Serial.begin(115200);
@@ -68,8 +69,9 @@ void loop() {
   if (millis() - lastReport >= 2000) {
     const camera_reader::Status s = camera_reader::status();
     if (working) {
-      Serial.printf("looking: %.1f pictures/s, %lu ms each, sharpness %lu, focus %s\n",
-                    (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.sharpness, focus::state());
+      Serial.printf("looking: %.1f pictures/s, %lu ms each (%lu unpacking, %lu on UPCs), sharpness %lu, focus %s, camera %x\n",
+                    (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.unpackMs, s.stripesMs, s.sharpness, focus::state(),
+                    esp_camera_sensor_get()->id.PID);
     } else {
       // Repeated, because the monitor loses its connection when the board restarts.
       Serial.print(*camera::problem() ? camera::problem()
