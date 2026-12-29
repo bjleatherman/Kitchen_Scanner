@@ -2,7 +2,9 @@
 
 A scanner that sits over the trash can. Hold up something you've used up, it beeps, and a replacement goes into your Kroger cart. You review the cart and place the order yourself.
 
-**Status: scaffold.** The site and the board's scan rules pass their automated tests, and the firmware compiles. Nothing has run on the real board or talked to the real Kroger yet. See [what still needs checking](docs/to-verify.md).
+Anyone with a Google account can sign up. Each household has its own scanners, scans, lists and Kroger connection, and can invite more people to share them.
+
+**Status: scaffold.** The site and the board's scan rules pass their automated tests, and the firmware compiles. Nothing has run on the real board, or talked to the real Kroger or Google yet. See [what still needs checking](docs/to-verify.md).
 
 | Folder | What it is |
 | --- | --- |
@@ -13,20 +15,24 @@ A scanner that sits over the trash can. Hold up something you've used up, it bee
 
 ## Try the site on your computer
 
-Needs Node 22 or newer. You don't need a Cloudflare or Kroger account for this.
+Needs Node 22 or newer. You don't need a Cloudflare, Google or Kroger account for this.
 
 ```sh
 cd site
 npm install
-cp .dev.vars.example .dev.vars   # then set DEVICE_TOKEN to anything, such as "localtest"
+cp .dev.vars.example .dev.vars
 npm run dev
 ```
 
-Open <http://localhost:8787>. Then pretend to be the scanner from another terminal:
+Open <http://localhost:8787> and sign in with any made-up email. Use a second email in a private window to see that accounts are separate.
+
+To pretend to be a scanner, choose Settings, then Add a scanner, and trade the code for a token:
 
 ```sh
+curl http://localhost:8787/api/device/pair -d '{"code":"ABCD-EFGH"}'
+
 curl http://localhost:8787/api/device/scans \
-  -H "Authorization: Bearer localtest" \
+  -H "Authorization: Bearer THE_TOKEN" \
   -d '{"scan_id":"00000000000000000000000000000001","code":"011110417008","age_ms":0}'
 ```
 
@@ -43,9 +49,9 @@ cd firmware && make test        # needs only a C++ compiler
 
 1. The board accepts a barcode only while an item is held up close, and ignores the same barcode for 10 seconds.
 2. It beeps at once, takes a photo, and sends the scan in the background.
-3. If Kroger knows that exact barcode, or you've already picked a product for it, one goes into your cart.
+3. If Kroger knows that exact barcode, or your household has already picked a product for it, one goes into your cart.
 4. Anything else waits on the site under "Needs you", with its photo. Pick the product once and it's automatic from then on.
 
 Kroger's public API can only add to a cart. Wrong items have to be removed in Kroger's own app.
 
-This repository is public. Passwords and tokens belong in `site/.dev.vars`, in `firmware/include/secrets.h` (both ignored by git) or in `wrangler secret put`, never in a commit.
+This repository is public. Secrets belong in `site/.dev.vars` (ignored by git) or in `wrangler secret put`, never in a commit. The firmware holds none: each scanner gets its own token when it is paired.

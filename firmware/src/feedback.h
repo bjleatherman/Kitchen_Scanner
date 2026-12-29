@@ -7,9 +7,10 @@ namespace feedback {
 // What the lights go back to when nothing has just happened.
 enum class Base {
   Connecting,  // dim purple: no Wi-Fi. Scans still work and are saved.
+  Setup,       // blinking blue: waiting to be set up from a phone
   Ready,       // dim white
   ItemSeen,    // blue
-  Broken,      // blinking red: a part is missing, see the serial log
+  Broken,      // blinking red: a part is missing, or the scanner was removed from its account
 };
 
 enum class Event {

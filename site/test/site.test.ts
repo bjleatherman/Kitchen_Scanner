@@ -1,0 +1,517 @@
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { env as rawEnv } from "cloudflare:workers";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { encrypt, sha256 } from "../src/crypto";
+import type { Env } from "../src/env";
+import worker from "../src/index";
+import { runScheduled } from "../src/scans";
+
+const env = rawEnv as unknown as Env;
+const ORIGIN = "http://localhost:8787";
+const MILK = "011110417008";
+const MILK_GTIN = "0011110417008";
+const MILK_KROGER = "0001111041700";
+const BEANS = "9506000134352";
+
+// ---- A pretend Kroger, Google, Open Food Facts and UPCitemdb ----
+
+let knows: Set<string>;
+let cartReply: () => Response;
+let cartAdds: { upc: string; quantity: number; token: string }[];
+let productCalls: number;
+let kroger: "up" | "down";
+let refresh: () => Response;
+let idToken: string;
+let googleKey: CryptoKey;
+let googleJwk: object;
+
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+
+beforeAll(async () => {
+  const pair = await generateKeyPair("RS256");
+  googleKey = pair.privateKey;
+  googleJwk = { ...(await exportJWK(pair.publicKey)), kid: "k", alg: "RS256", use: "sig" };
+});
+
+beforeEach(() => {
+  knows = new Set([MILK_KROGER]);
+  cartAdds = [];
+  productCalls = 0;
+  cartReply = () => new Response(null, { status: 204 });
+  kroger = "up";
+  refresh = () => json({ access_token: "new-access", refresh_token: "new-refresh", expires_in: 1800 });
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.host === "api.kroger.com") {
+      if (url.pathname.endsWith("/token")) {
+        const grant = new URLSearchParams(String(init?.body)).get("grant_type");
+        return grant === "client_credentials" ? json({ access_token: "app", expires_in: 1800 }) : refresh();
+      }
+      if (url.pathname.endsWith("/products")) {
+        productCalls++;
+        if (kroger === "down") return new Response("", { status: 503 });
+        const id = url.searchParams.get("filter.productId");
+        const product = { productId: MILK_KROGER, upc: MILK_KROGER, description: "Milk", items: [{ size: "1 gal" }] };
+        return json({ data: !id || knows.has(id) ? [product] : [] });
+      }
+      if (url.pathname.endsWith("/cart/add")) {
+        const res = cartReply();
+        const token = new Headers(init?.headers).get("Authorization")!.slice(7);
+        const { items } = JSON.parse(String(init?.body)) as { items: { upc: string; quantity: number }[] };
+        if (res.ok) cartAdds.push(...items.map((i) => ({ ...i, token })));
+        return res;
+      }
+    }
+    if (url.host === "oauth2.googleapis.com") return json({ id_token: idToken });
+    if (url.host === "www.googleapis.com") return json({ keys: [googleJwk] });
+    if (url.host === "world.openfoodfacts.org") return json({ product: { product_name: "Fancy Beans" } });
+    throw new Error(`unexpected request to ${url}`);
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+// ---- Helpers ----
+
+// A new internet address for each test, so that they don't share a rate limit.
+let address = 0;
+beforeEach(() => void address++);
+
+async function call(path: string, init: RequestInit = {}, e: Env = env): Promise<Response> {
+  const ctx = createExecutionContext();
+  const headers = new Headers(init.headers);
+  headers.set("CF-Connecting-IP", `192.0.2.${address}`);
+  const res = await worker.fetch(
+    new Request(ORIGIN + path, { redirect: "manual", ...init, headers }) as Parameters<typeof worker.fetch>[0], e, ctx,
+  );
+  await waitOnExecutionContext(ctx);
+  return res;
+}
+
+const cookiesFrom = (res: Response) => res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+
+/** A signed-in person with their own household. */
+class Person {
+  constructor(readonly cookie: string, readonly household: string) {}
+  get = (path: string) => call(path, { headers: { Cookie: this.cookie } });
+  page = async (path: string) => {
+    const res = await this.get(path);
+    expect(res.status, path).toBe(200);
+    return res.text();
+  };
+  post = (path: string, form: Record<string, string> = {}) =>
+    call(path, { method: "POST", headers: { Origin: ORIGIN, Cookie: this.cookie }, body: new URLSearchParams(form) });
+
+  async connectKroger(expiresAt = Date.now() + 1_800_000, token = `cart-of-${this.household}`) {
+    await env.DB.prepare("INSERT OR REPLACE INTO kroger_auth VALUES (?, ?, ?, ?, 0, 0)")
+      .bind(this.household, await encrypt(env, this.household, token), await encrypt(env, this.household, "refresh"), expiresAt)
+      .run();
+  }
+  pairingCode = async () => (await (await this.post("/scanners/new")).text()).match(/class="code">([^<]+)</)![1]!;
+}
+
+const devSignIn = (email: string, cookie = "") =>
+  call("/auth/dev", { method: "POST", headers: { Origin: ORIGIN, Cookie: cookie }, body: new URLSearchParams({ email }) });
+
+async function person(email: string): Promise<Person> {
+  const cookie = cookiesFrom(await devSignIn(email));
+  const household = await env.DB.prepare("SELECT household_id FROM users WHERE email = ?").bind(email).first<string>("household_id");
+  return new Person(cookie, household!);
+}
+
+const pairWith = (code: string) => call("/api/device/pair", { method: "POST", body: JSON.stringify({ code }) });
+
+let nextId = 0;
+const newScanId = () => (++nextId).toString(16).padStart(32, "0");
+
+class Board {
+  constructor(readonly token: string) {}
+  static async pairedTo(p: Person) {
+    return new Board((await (await pairWith(await p.pairingCode())).json<{ token: string }>()).token);
+  }
+  headers = () => ({ Authorization: `Bearer ${this.token}` });
+  async scan(code: string | null, extra: Record<string, unknown> = {}) {
+    const id = (extra.scan_id as string) ?? newScanId();
+    const res = await call("/api/device/scans", {
+      method: "POST", headers: this.headers(), body: JSON.stringify({ scan_id: id, code, age_ms: 0, ...extra }),
+    });
+    return { id, status: res.status, body: await res.json<Record<string, unknown>>() };
+  }
+  photo = (scanId: string, body: Uint8Array) =>
+    call(`/api/device/scans/${scanId}/photo`, {
+      method: "PUT", headers: { ...this.headers(), "Content-Length": String(body.length) }, body,
+    });
+  checkIn = () => call("/api/device/check-in", { method: "POST", headers: this.headers(), body: '{"firmware":"0.2.0"}' });
+}
+
+const JPEG = new Uint8Array([0xff, 0xd8, 1, 2, 3]);
+const statusOf = (id: string) => env.DB.prepare("SELECT status FROM scans WHERE id = ?").bind(id).first("status");
+const count = (table: string) => env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<number>("n");
+
+let ann: Person;
+let board: Board;
+beforeEach(async () => {
+  ann = await person("ann@example.com");
+  await ann.connectKroger();
+  board = await Board.pairedTo(ann);
+});
+
+describe("scans", () => {
+  test("an exact Kroger match goes straight into the cart", async () => {
+    const { body } = await board.scan(MILK);
+    expect(body).toMatchObject({ result: "added", name: "Milk", want_photo: false });
+    expect(cartAdds).toMatchObject([{ upc: MILK_KROGER, quantity: 1, modality: "PICKUP" }]);
+  });
+
+  test("resending a scan never adds twice", async () => {
+    const { id } = await board.scan(MILK);
+    expect((await board.scan(MILK, { scan_id: id })).body.result).toBe("added");
+    expect(cartAdds).toHaveLength(1);
+  });
+
+  test("the same barcode is ignored within the cooldown, including as a QR code", async () => {
+    await board.scan(MILK, { age_ms: 5000 });
+    expect((await board.scan(`https://example.com/01/0${MILK_GTIN}`)).body.result).toBe("repeat");
+    expect(cartAdds).toHaveLength(1);
+  });
+
+  test("the same barcode counts again after the cooldown", async () => {
+    await board.scan(MILK, { age_ms: 11_000 });
+    expect((await board.scan(MILK)).body.result).toBe("added");
+    expect(cartAdds).toHaveLength(2);
+  });
+
+  test("an unknown barcode waits, then picking a product adds every waiting scan and is remembered", async () => {
+    knows.clear();
+    const first = await board.scan(BEANS, { age_ms: 60_000 });
+    expect(first.body).toMatchObject({ result: "needs_you", want_photo: true });
+    await board.scan(BEANS, { age_ms: 30_000 });
+    expect(cartAdds).toHaveLength(0);
+
+    const html = await ann.page(`/scans/${first.id}`);
+    expect(html).toContain("Fancy Beans");
+    expect(html).toContain("Picking a product adds 2");
+
+    await ann.post(`/scans/${first.id}/pick`, { id: "0001111099999", name: "Beans" });
+    expect(cartAdds).toMatchObject([{ upc: "0001111099999", quantity: 2 }]);
+    // A second tap does nothing.
+    await ann.post(`/scans/${first.id}/pick`, { id: "0001111099999", name: "Beans" });
+    expect(cartAdds).toHaveLength(1);
+
+    expect((await board.scan(BEANS)).body.result).toBe("added");
+    expect(cartAdds).toHaveLength(2);
+  });
+
+  test("a photo with no barcode waits, and is dropped if the barcode is read after all", async () => {
+    const photo = await board.scan(null);
+    expect(photo.body.result).toBe("needs_you");
+    expect((await board.photo(photo.id, new Uint8Array([1, 2, 3]))).status).toBe(400);
+    expect((await board.photo(photo.id, JPEG)).status).toBe(204);
+    expect(new Uint8Array(await (await ann.get(`/scans/${photo.id}/photo`)).arrayBuffer())).toEqual(JPEG);
+
+    expect((await board.scan(MILK, { replaces: photo.id })).body.result).toBe("added");
+    expect(await statusOf(photo.id)).toBe("dismissed");
+    expect((await ann.get(`/scans/${photo.id}/photo`)).status).toBe(404);
+  });
+
+  test("no clear answer from the cart is never retried automatically", async () => {
+    cartReply = () => new Response("", { status: 502 });
+    const { id, body } = await board.scan(MILK);
+    expect(body.result).toBe("needs_you");
+    expect(await statusOf(id)).toBe("check_cart");
+    cartReply = () => new Response(null, { status: 204 });
+    await runScheduled(env);
+    expect(cartAdds).toHaveLength(0);
+    await ann.post(`/scans/${id}/in-cart`);
+    expect(await statusOf(id)).toBe("added");
+  });
+
+  test("a scan cut off part way is flagged for a person", async () => {
+    const id = "f".repeat(32);
+    await env.DB.prepare(
+      `INSERT INTO scans (household_id, id, gtin, scanned_at, received_at, status, updated_at)
+       VALUES (?, ?, ?, 0, 0, 'processing', 0)`,
+    ).bind(ann.household, id, MILK_GTIN).run();
+    expect((await board.scan(MILK, { scan_id: id })).status).toBe(503);
+    await runScheduled(env);
+    expect(await statusOf(id)).toBe("check_cart");
+  });
+
+  test("when Kroger search is down the site retries by itself", async () => {
+    kroger = "down";
+    const { id, body } = await board.scan(MILK);
+    expect(body.result).toBe("queued");
+    kroger = "up";
+    await runScheduled(env);
+    expect(await statusOf(id)).toBe("added");
+    expect(cartAdds).toHaveLength(1);
+  });
+
+  test("items bought elsewhere go on the list instead", async () => {
+    knows.clear();
+    const { id } = await board.scan(BEANS, { age_ms: 60_000 });
+    await ann.post(`/scans/${id}/list`, { name: "Market beans" });
+    expect((await board.scan(BEANS)).body.result).toBe("added");
+    expect(cartAdds).toHaveLength(0);
+    expect((await ann.page("/list")).match(/Market beans/g)).toHaveLength(2);
+  });
+});
+
+describe("Kroger connection", () => {
+  test("tokens are encrypted, and an expired sign-in is refreshed", async () => {
+    await ann.connectKroger(0);
+    expect((await board.scan(MILK)).body.result).toBe("added");
+    expect(cartAdds[0]!.token).toBe("new-access");
+    const row = await env.DB.prepare("SELECT * FROM kroger_auth").first();
+    expect(JSON.stringify(row)).not.toMatch(/new-access|new-refresh/);
+    // The saved token still works for the next scan.
+    await board.scan(MILK, { age_ms: 20_000 });
+    expect(cartAdds[1]!.token).toBe("new-access");
+  });
+
+  test("a refused refresh asks for reconnecting and adds nothing", async () => {
+    await ann.connectKroger(0);
+    refresh = () => new Response("", { status: 400 });
+    expect((await board.scan(MILK)).body.result).toBe("failed");
+    expect(await ann.page("/settings")).toContain("Kroger signed you out");
+  });
+
+  test("connecting checks the state value", async () => {
+    const start = await ann.post("/kroger/connect");
+    const to = new URL(start.headers.get("Location")!);
+    expect(to.searchParams.get("redirect_uri")).toBe(`${ORIGIN}/kroger/callback`);
+    const Cookie = `${ann.cookie}; ${cookiesFrom(start)}`;
+    const back = async (s: string) =>
+      (await call(`/kroger/callback?code=abc&state=${s}`, { headers: { Cookie } })).headers.get("Location");
+    expect(await back("wrong")).toContain("connect-failed");
+    expect(await back(to.searchParams.get("state")!)).toContain("notice=connected");
+  });
+});
+
+describe("one household can't reach another's data", () => {
+  let bob: Person;
+  let bobBoard: Board;
+  let unknown: string;
+  beforeEach(async () => {
+    bob = await person("bob@example.com");
+    await bob.connectKroger();
+    bobBoard = await Board.pairedTo(bob);
+    knows.delete(MILK_KROGER);
+    unknown = (await board.scan(BEANS)).id;
+    await board.photo(unknown, JPEG);
+    knows.add(MILK_KROGER);
+    await board.scan(MILK);
+    cartAdds = [];
+  });
+
+  const everythingOfAnns = () =>
+    env.DB.batch(
+      ["scans", "scan_photos", "items", "store_products", "scanners", "kroger_auth"].map((t) =>
+        env.DB.prepare(`SELECT * FROM ${t} WHERE household_id = ?`).bind(ann.household),
+      ),
+    ).then((r) => JSON.stringify(r.map((x) => x.results)));
+
+  test("pages show nothing of someone else's", async () => {
+    for (const path of ["/", "/list", "/items", "/settings"]) {
+      const html = await bob.page(path);
+      expect(html, path).not.toMatch(/Milk|Beans|ann@example\.com/);
+    }
+    for (const path of [`/scans/${unknown}`, `/scans/${unknown}/photo`, `/items/${MILK_GTIN}`]) {
+      expect((await bob.get(path)).status, path).toBe(404);
+    }
+  });
+
+  test("no button works on someone else's things", async () => {
+    const before = await everythingOfAnns();
+    const scanner = await env.DB.prepare("SELECT id FROM scanners WHERE household_id = ?").bind(ann.household).first("id");
+    const annId = await env.DB.prepare("SELECT id FROM users WHERE household_id = ?").bind(ann.household).first("id");
+    const product = { id: "0001111099999", name: "Mine now" };
+    for (const [path, form] of [
+      ...["pick", "list", "retry", "in-cart", "dismiss"].map((a) => [`/scans/${unknown}/${a}`, product] as const),
+      ["/list/bought", {}],
+      [`/list/${unknown}/bought`, {}],
+      [`/items/${MILK_GTIN}`, { name: "Hacked", buy_mode: "list" }],
+      [`/items/${MILK_GTIN}/product`, product],
+      [`/scanners/${scanner}`, { name: "Hacked" }],
+      [`/scanners/${scanner}/remove`, {}],
+      [`/household/${annId}/remove`, {}],
+      ["/kroger/disconnect", {}],
+    ] as const) {
+      await bob.post(path, form as Record<string, string>);
+      expect(await everythingOfAnns(), path).toBe(before);
+    }
+    expect(cartAdds).toHaveLength(0);
+  });
+
+  test("a scanner fills only its own household's cart, even with a copied scan ID", async () => {
+    const { body } = await bobBoard.scan(MILK, { scan_id: unknown, replaces: unknown });
+    expect(body.result).toBe("added");
+    expect(cartAdds.map((a) => a.token)).toEqual([`cart-of-${bob.household}`]);
+    expect((await bobBoard.photo(unknown, JPEG)).status).toBe(204);
+    expect(await env.DB.prepare("SELECT status FROM scans WHERE household_id = ? AND id = ?")
+      .bind(ann.household, unknown).first("status")).toBe("needs_you");
+  });
+
+  test("picks stay private, while barcode lookups are shared", async () => {
+    await ann.post(`/items/${MILK_GTIN}/product`, { id: "0001111099999", name: "Oat milk" });
+    await ann.post(`/items/${MILK_GTIN}`, { name: "Ann's milk", buy_mode: "kroger" });
+    const calls = productCalls;
+    expect((await bobBoard.scan(MILK)).body).toMatchObject({ result: "added", name: "Milk" });
+    expect(cartAdds).toMatchObject([{ upc: MILK_KROGER }]);
+    expect(productCalls).toBe(calls);
+  });
+});
+
+describe("scanners", () => {
+  test("a pairing code works once, in any case, and only until it expires", async () => {
+    const code = await ann.pairingCode();
+    expect(code).toMatch(/^[2-9A-Z]{4}-[2-9A-Z]{4}$/);
+    expect((await pairWith("AAAA-AAAA")).status).toBe(400);
+    expect((await pairWith(` ${code.toLowerCase().replace("-", "")} `)).status).toBe(200);
+    expect((await pairWith(code)).status).toBe(400);
+    const late = await ann.pairingCode();
+    await env.DB.prepare("UPDATE pairing_codes SET expires_at = 1").run();
+    expect((await pairWith(late)).status).toBe(400);
+  });
+
+  test("guessing pairing codes is cut off", async () => {
+    let last = 0;
+    for (let i = 0; i < 25; i++) last = (await pairWith("AAAA-AAAA")).status;
+    expect(last).toBe(429);
+  });
+
+  test("a removed or unknown scanner is refused", async () => {
+    expect((await board.checkIn()).status).toBe(200);
+    const id = await env.DB.prepare("SELECT id FROM scanners").first("id");
+    await ann.post(`/scanners/${id}/remove`);
+    expect((await board.checkIn()).status).toBe(401);
+    expect((await board.scan(MILK)).status).toBe(401);
+    expect((await call("/api/device/check-in", { method: "POST" })).status).toBe(401);
+    expect((await new Board("0".repeat(64)).checkIn()).status).toBe(401);
+  });
+
+  test("each scanner has its own settings, sent at its next check-in", async () => {
+    const second = await Board.pairedTo(ann);
+    const id = await env.DB.prepare("SELECT id FROM scanners WHERE token_hash = ?").bind(await sha256(board.token)).first("id");
+    await ann.post(`/scanners/${id}`, { name: "Garage", cooldown_s: "15", present_mm: "9999", photo_after_ms: "2500" });
+    expect(await (await board.checkIn()).json()).toEqual({ cooldown_s: 15, present_mm: 400, photo_after_ms: 2500, sound: false });
+    expect(await (await second.checkIn()).json()).toMatchObject({ cooldown_s: 10, sound: true });
+    expect(await ann.page("/settings")).toContain("Garage");
+  });
+});
+
+describe("accounts", () => {
+  /** Runs Google's round trip. `claims` changes what the pretend Google says. */
+  async function google(claims: Record<string, unknown> = {}, audience = "google-client") {
+    const start = await call("/auth/google", { method: "POST", headers: { Origin: ORIGIN } });
+    const to = new URL(start.headers.get("Location")!);
+    idToken = await new SignJWT({
+      email: "cat@example.com", email_verified: true, name: "Cat", nonce: to.searchParams.get("nonce")!, ...claims,
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "k" })
+      .setIssuer("https://accounts.google.com").setAudience(audience).setSubject("google-123")
+      .setIssuedAt().setExpirationTime("1h").sign(googleKey);
+    return call(`/auth/google/callback?code=x&state=${to.searchParams.get("state")}`, {
+      headers: { Cookie: cookiesFrom(start) },
+    });
+  }
+
+  test("anyone with a Google account can sign up, and comes back to the same account", async () => {
+    const res = await google();
+    expect(res.headers.get("Location")).toBe("/");
+    expect((await call("/", { headers: { Cookie: cookiesFrom(res) } })).status).toBe(200);
+    const users = await count("users");
+    await google({ email: "new-address@example.com" });
+    expect(await count("users")).toBe(users);
+  });
+
+  test("a Google reply that isn't for us is refused", async () => {
+    const users = await count("users");
+    for (const res of [
+      await google({ nonce: "other" }),
+      await google({ email_verified: false }),
+      await google({}, "another-app"),
+      await call("/auth/google/callback?code=x&state=guess"),
+    ]) {
+      expect(res.headers.get("Location")).toBe("/login?failed=1");
+    }
+    expect(await count("users")).toBe(users);
+  });
+
+  test("pages need a session, and posts must come from this site", async () => {
+    for (const path of ["/", "/list", "/items", "/settings", "/scans/x/photo", "/kroger/callback"]) {
+      expect((await call(path)).headers.get("Location"), path).toBe("/login");
+    }
+    const evil = await call("/list", {
+      method: "POST", headers: { Cookie: ann.cookie, Origin: "https://evil.example" }, body: new URLSearchParams({ name: "x" }),
+    });
+    expect(evil.status).toBe(403);
+    await ann.post("/auth/logout");
+    expect((await ann.get("/")).headers.get("Location")).toBe("/login");
+  });
+
+  test("browsers are told to say where a form came from", async () => {
+    // With "no-referrer" they send "Origin: null", and every button on the site is refused.
+    expect((await ann.get("/")).headers.get("Referrer-Policy")).toBe("same-origin");
+  });
+
+  test("an expired session no longer works", async () => {
+    await env.DB.prepare("UPDATE sessions SET expires_at = 1").run();
+    expect((await ann.get("/")).headers.get("Location")).toBe("/login");
+  });
+
+  test("test sign-in is off on a real address", async () => {
+    const live = { ...env, SITE_URL: "https://grocery-scanner.app" };
+    const res = await call("/auth/dev", {
+      method: "POST", headers: { Origin: live.SITE_URL }, body: new URLSearchParams({ email: "ann@example.com" }),
+    }, live);
+    expect(res.status).toBe(404);
+  });
+
+  test("an invite lets one person share the household, and removing them ends it", async () => {
+    await board.scan(MILK);
+    const link = (await (await ann.post("/household/invite")).text()).match(/\/join\/[0-9a-f]{64}/)![0];
+    // Dan has no account yet: the invite is remembered through sign-up.
+    const sent = await call(link);
+    expect(sent.headers.get("Location")).toBe("/login");
+    const signedUp = await devSignIn("dan@example.com", cookiesFrom(sent));
+    expect(signedUp.headers.get("Location")).toBe(link);
+    const dan = new Person(cookiesFrom(signedUp).match(/session=[0-9a-f]+/)![0], ann.household);
+    expect(await dan.page("/")).not.toContain("Milk");
+    await dan.post(link);
+    expect(await dan.page("/")).toContain("Milk");
+    expect(await count("households")).toBe(1);
+
+    const eve = await person("eve@example.com");
+    await eve.post(link);
+    expect(await eve.page("/")).not.toContain("Milk");
+
+    const danId = await env.DB.prepare("SELECT id FROM users WHERE email = 'dan@example.com'").first("id");
+    await ann.post(`/household/${danId}/remove`);
+    expect(await dan.page("/")).not.toContain("Milk");
+  });
+
+  test("joining can't silently abandon a household that has data", async () => {
+    const bob = await person("bob@example.com");
+    await Board.pairedTo(bob);
+    const link = (await (await ann.post("/household/invite")).text()).match(/\/join\/[0-9a-f]{64}/)![0];
+    await bob.post(link);
+    expect(await bob.page("/settings")).not.toContain("ann@example.com");
+  });
+
+  test("deleting the last account deletes everything it had", async () => {
+    const { id } = await board.scan(null);
+    await board.photo(id, JPEG);
+    await board.scan(MILK);
+    await ann.post("/account/delete");
+    for (const t of ["users", "households", "sessions", "scans", "scan_photos", "items", "scanners", "kroger_auth"]) {
+      expect(await count(t), t).toBe(0);
+    }
+  });
+});
+
+test("every page renders", async () => {
+  await board.scan(MILK);
+  const paths = ["/", "/list", "/items", `/items/${MILK_GTIN}`, `/items/${MILK_GTIN}?q=milk`, "/settings", "/account/delete"];
+  for (const path of [...paths, "/login"]) expect((await ann.get(path)).status, path).toBe(200);
+});

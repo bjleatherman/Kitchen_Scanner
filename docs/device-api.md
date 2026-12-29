@@ -1,6 +1,14 @@
 # Board-to-site messages
 
-Every request needs `Authorization: Bearer DEVICE_TOKEN`. Code: `firmware/src/uploader.cpp` and `site/src/device-api.ts`.
+Every request except pairing needs `Authorization: Bearer` and the scanner's own token. The token decides which household the scan belongs to. Code: `firmware/src/uploader.cpp` and `site/src/device-api.ts`.
+
+## `POST /api/device/pair`
+
+```json
+{ "code": "ABCD-EFGH" }
+```
+
+Answers `{ "token": "64 hex characters" }`, or `400` if the code is wrong, used or older than 15 minutes. Codes come from Add a scanner on the Settings page. The site keeps only a hash of the token, and removing the scanner on the site ends it.
 
 ## `POST /api/device/scans`
 
@@ -28,11 +36,11 @@ Sending the same `scan_id` again returns the first result and never adds twice. 
 
 ## `PUT /api/device/scans/{scan_id}/photo`
 
-A JPEG of up to 1 MB, sent only when `want_photo` was true. Answers `204`. The photo is deleted once the scan is dealt with.
+A JPEG of up to 1 MB, sent only when `want_photo` was true. Answers `204`. The photo is deleted once the scan is dealt with, or after 30 days.
 
 ## `POST /api/device/check-in`
 
-Sent every minute with `firmware`, `rssi`, `queue_length` and `uptime_s`. The answer holds the settings from the site's Settings page:
+Sent every 5 minutes with `firmware`, `rssi` and `queue_length`. The answer holds this scanner's settings:
 
 ```json
 { "cooldown_s": 10, "present_mm": 120, "photo_after_ms": 2000, "sound": true }

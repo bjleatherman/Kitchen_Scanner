@@ -8,11 +8,13 @@ export default defineConfig({
       miniflare: {
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
-          DEV_NO_LOGIN: "true",
-          DEVICE_TOKEN: "test-device-token",
+          SITE_URL: "http://localhost:8787",
+          DEV_LOGIN: "true",
+          TOKEN_KEY: "ab".repeat(32),
+          GOOGLE_CLIENT_ID: "google-client",
+          GOOGLE_CLIENT_SECRET: "google-secret",
           KROGER_CLIENT_ID: "test-client",
           KROGER_CLIENT_SECRET: "test-secret",
-          KROGER_REDIRECT_URI: "http://localhost:8787/kroger/callback",
         },
       },
     })),

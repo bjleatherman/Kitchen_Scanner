@@ -22,6 +22,9 @@ struct Settings {
   ScanGate::Config gate;
   bool sound = true;
 };
+// True when the site no longer accepts this scanner, for example because it was removed.
+bool refused();
+
 // Returns true when the site has sent settings since the last call.
 bool newSettings(Settings &settings);
 

@@ -8,15 +8,11 @@
 #include <esp_random.h>
 #include <esp_timer.h>
 
+#include <atomic>
 #include <climits>
 
 #include "config.h"
-#if __has_include("secrets.h")
-#include "secrets.h"
-#else
-#warning "No include/secrets.h, so this build cannot connect. Copy secrets.example.h."
-#include "secrets.example.h"
-#endif
+#include "saved.h"
 
 namespace uploader {
 namespace {
@@ -33,6 +29,8 @@ QueueHandle_t jobs, results, settingsBox;
 WiFiClient plainClient;
 WiFiClientSecure secureClient;
 HTTPClient http;
+saved::Config config;  // only the uploader task changes this after begin()
+std::atomic<bool> tokenRefused{false};
 
 std::string newId() {
   uint32_t r[4];
@@ -54,9 +52,10 @@ int request(const char *method, const String &path, const char *type, uint8_t *b
   if (!http.begin(client, url)) return -1;
   http.setConnectTimeout(8000);
   http.setTimeout(25000);  // the site may be waiting on Kroger
-  http.addHeader("Authorization", String("Bearer ") + DEVICE_TOKEN);
+  if (!config.token.empty()) http.addHeader("Authorization", String("Bearer ") + config.token.c_str());
   http.addHeader("Content-Type", type);
   const int status = http.sendRequest(method, body, size);
+  if (status > 0 && !config.token.empty()) tokenRefused = status == 401;
   if (status == 200 && reply && deserializeJson(*reply, http.getString())) {
     http.end();
     return -1;  // cut off or garbled, so ask again; the scan ID makes that safe
@@ -77,7 +76,6 @@ void checkIn() {
   body["firmware"] = FIRMWARE_VERSION;
   body["rssi"] = WiFi.RSSI();
   body["queue_length"] = uxQueueMessagesWaiting(jobs);
-  body["uptime_s"] = esp_timer_get_time() / 1000000;
   const int status = postJson("/api/device/check-in", body, reply);
   if (status != 200) {
     log_w("Check-in failed: %d", status);
@@ -151,7 +149,23 @@ void send(const Job &job) {
   }
 }
 
+// Trades the code from the site for this scanner's own token.
+void pair() {
+  while (WiFi.status() != WL_CONNECTED) delay(500);
+  JsonDocument body, reply;
+  body["code"] = config.pairingCode;
+  const int status = untilAnswered([&] { return postJson("/api/device/pair", body, reply); }, false);
+  const char *token = reply["token"] | "";
+  if (status != 200 || !*token) {
+    saved::dropPairingCode();
+    saved::restartIntoSetup("That pairing code is wrong or has expired. Get a new one from the website.");
+  }
+  config.token = token;
+  saved::saveToken(config.token);
+}
+
 void run(void *) {
+  if (config.token.empty()) pair();
   uint32_t lastCheckIn = 0;
   bool checkedIn = false;
   while (true) {
@@ -177,9 +191,10 @@ void begin() {
   settingsBox = xQueueCreate(1, sizeof(Settings));
   secureClient.useBuiltinCACertBundle();
   http.setReuse(true);  // skips the slow secure handshake when scans come close together
+  config = saved::load();
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(config.ssid.c_str(), config.password.c_str());
   xTaskCreatePinnedToCore(run, "uploader", 12 * 1024, nullptr, 1, nullptr, 0);
 }
 
@@ -193,6 +208,7 @@ std::string submit(const std::string &code, camera::Photo photo, const std::stri
 }
 
 bool nextResult(feedback::Event &event) { return xQueueReceive(results, &event, 0) == pdTRUE; }
+bool refused() { return tokenRefused; }
 bool newSettings(Settings &s) { return xQueueReceive(settingsBox, &s, 0) == pdTRUE; }
 
 }  // namespace uploader

@@ -1,0 +1,116 @@
+import { newId, newToken, sha256 } from "./crypto";
+import { MINUTE, type Env } from "./env";
+
+/** Sent to the board with every check-in, so changes apply without reflashing. */
+export interface ScannerSettings {
+  /** Ignore the same barcode for this long. */
+  cooldown_s: number;
+  /** An item counts as shown to the scanner when it is closer than this. */
+  present_mm: number;
+  /** Take a photo when an item is held up this long with no readable barcode. */
+  photo_after_ms: number;
+  sound: boolean;
+}
+
+const DEFAULTS: ScannerSettings = { cooldown_s: 10, present_mm: 120, photo_after_ms: 2000, sound: true };
+
+const LIMITS = {
+  cooldown_s: [1, 120],
+  present_mm: [40, 400],
+  photo_after_ms: [500, 10000],
+} as const;
+
+export interface Scanner {
+  id: string;
+  household_id: string;
+  name: string;
+  settings: ScannerSettings;
+  last_seen: number | null;
+  firmware: string | null;
+  rssi: number | null;
+  queue_length: number | null;
+}
+
+const COLUMNS = "id, household_id, name, settings, last_seen, firmware, rssi, queue_length";
+type Row = Omit<Scanner, "settings"> & { settings: string };
+const fromRow = (r: Row): Scanner => ({
+  ...r,
+  settings: { ...DEFAULTS, ...(JSON.parse(r.settings) as Partial<ScannerSettings>) },
+});
+
+export async function listScanners(env: Env, household: string): Promise<Scanner[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT ${COLUMNS} FROM scanners WHERE household_id = ? ORDER BY created_at`,
+  )
+    .bind(household)
+    .all<Row>();
+  return results.map(fromRow);
+}
+
+export async function findByToken(env: Env, token: string): Promise<Scanner | null> {
+  const row = await env.DB.prepare(`SELECT ${COLUMNS} FROM scanners WHERE token_hash = ?`)
+    .bind(await sha256(token))
+    .first<Row>();
+  return row && fromRow(row);
+}
+
+export async function saveScanner(env: Env, household: string, id: string, form: Record<string, unknown>) {
+  const number = (key: keyof typeof LIMITS) => {
+    const n = Number(form[key]);
+    const [min, max] = LIMITS[key];
+    return form[key] && Number.isFinite(n) ? Math.round(Math.min(max, Math.max(min, n))) : DEFAULTS[key];
+  };
+  const settings: ScannerSettings = {
+    cooldown_s: number("cooldown_s"),
+    present_mm: number("present_mm"),
+    photo_after_ms: number("photo_after_ms"),
+    sound: form.sound === "on",
+  };
+  const name = typeof form.name === "string" ? form.name.trim().slice(0, 60) : "";
+  await env.DB.prepare(
+    "UPDATE scanners SET name = COALESCE(NULLIF(?, ''), name), settings = ? WHERE household_id = ? AND id = ?",
+  )
+    .bind(name, JSON.stringify(settings), household, id)
+    .run();
+}
+
+/** Its token stops working at once. */
+export const removeScanner = (env: Env, household: string, id: string) =>
+  env.DB.prepare("DELETE FROM scanners WHERE household_id = ? AND id = ?").bind(household, id).run();
+
+// ---- Pairing: the site shows a code, and the new scanner trades it for its own token ----
+
+export const PAIRING_MINUTES = 15;
+// No 0, O, 1, I or L, which are easy to mix up when typing.
+const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+
+const tidy = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+/** An 8-character code, shown as ABCD-EFGH. */
+export async function createPairingCode(env: Env, household: string): Promise<string> {
+  let code = "";
+  while (code.length < 8) {
+    const [b] = crypto.getRandomValues(new Uint8Array(1));
+    // Throw away the uneven top end, so that every character is equally likely.
+    if (b! < 248) code += ALPHABET[b! % 31];
+  }
+  await env.DB.prepare("INSERT INTO pairing_codes (code_hash, household_id, expires_at) VALUES (?, ?, ?)")
+    .bind(await sha256(code), household, Date.now() + PAIRING_MINUTES * MINUTE)
+    .run();
+  return `${code.slice(0, 4)}-${code.slice(4)}`;
+}
+
+/** Returns the new scanner's token, or null if the code is wrong, used or expired. */
+export async function pair(env: Env, code: string): Promise<string | null> {
+  const used = await env.DB.prepare(
+    "DELETE FROM pairing_codes WHERE code_hash = ? AND expires_at > ? RETURNING household_id",
+  )
+    .bind(await sha256(tidy(code)), Date.now())
+    .first<{ household_id: string }>();
+  if (!used) return null;
+  const token = newToken();
+  await env.DB.prepare("INSERT INTO scanners (id, household_id, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(newId(), used.household_id, "Kitchen scanner", await sha256(token), Date.now())
+    .run();
+  return token;
+}

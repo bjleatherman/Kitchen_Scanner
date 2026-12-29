@@ -3,21 +3,30 @@
   "name": "kitchen-scanner",
   "main": "src/index.tsx",
   "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "grocery-scanner.app", "custom_domain": true }],
+  // The site answers only at its own address.
+  "workers_dev": false,
+  "preview_urls": false,
   "assets": { "directory": "./public" },
   // No database_id yet: the first `wrangler deploy` creates the database and writes the ID here.
   "d1_databases": [
     { "binding": "DB", "database_name": "kitchen-scanner", "migrations_dir": "migrations" }
   ],
-  // Retries lookups that failed because an outside service was down.
-  "triggers": { "crons": ["*/15 * * * *"] },
-  // Preview URLs would be extra addresses to protect, so they are off.
-  "preview_urls": false,
+  // Retries lookups that failed because an outside service was down, and clears out old data.
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "ratelimits": [
+    // Signing in and pairing, per internet address
+    { "name": "LIMIT_ENTRY", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } },
+    // Scans, per scanner
+    { "name": "LIMIT_SCANS", "namespace_id": "1002", "simple": { "limit": 60, "period": 60 } },
+    // Kroger name searches, per household, because all customers share one Kroger allowance
+    { "name": "LIMIT_SEARCH", "namespace_id": "1003", "simple": { "limit": 20, "period": 60 } }
+  ],
   "observability": { "enabled": true },
   "vars": {
-    // Cloudflare Access protects the pages. Until both are set, a deployed site refuses every page.
-    "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": "",
-    // Must match the redirect address in the Kroger developer app exactly.
-    "KROGER_REDIRECT_URI": ""
+    // The site's own address. The Google and Kroger redirect addresses are built from it.
+    "SITE_URL": "https://grocery-scanner.app",
+    // From your Google Cloud OAuth client. The ID is public; the secret is not.
+    "GOOGLE_CLIENT_ID": ""
   }
 }

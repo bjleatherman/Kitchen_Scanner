@@ -12,6 +12,10 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] The sign-in still works after 30 minutes, and after a few weeks.
 - [ ] Kroger's terms allow saving product names and sizes.
 
+## Google sign-in
+
+- [ ] Signing in works on the live site, and with a second Google account that isn't yours.
+
 ## Backup databases
 
 - [ ] Open Food Facts and UPCitemdb accept requests from Cloudflare, which shares its addresses between customers.
@@ -24,10 +28,22 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] `present_mm` (120) suits the real mounting, and nothing in the can sets it off.
 - [ ] The distance sensor gives good readings very close up and on shiny packages. An untrusted reading counts as nothing there.
 - [ ] Photos are sharp at that distance.
+- [ ] Setup mode: the page opens by itself on iPhone and Android, and pairing works.
 - [ ] Light colors and beep tones suit the kitchen.
 
 ## Known gaps
 
-- Scans waiting for Wi-Fi are kept in memory, so cutting the power loses them.
-- Changing Wi-Fi or the token means reflashing over USB.
+- Scans waiting for Wi-Fi are kept in memory, so cutting the power or entering setup mode loses them.
 - Two identical items within 10 seconds count as one.
+
+## Before opening it to customers
+
+- **Kroger's permission.** Read the [terms](https://developer.kroger.com/terms) and the acceptable-use page for public APIs, and ask Kroger if they don't clearly allow a commercial product. Everything else depends on this.
+- **Shared limits.** All customers share one Kroger app, reported to allow 10,000 product and 5,000 cart calls a day. UPCitemdb's free plan is 100 lookups a day in total.
+- **Open Food Facts license.** Its data is under the Open Database License, which has conditions on sharing a database built from it. The `catalog` table mixes it with other sources.
+- **Privacy policy and terms.** The site stores emails, purchases, photos taken in kitchens and Kroger logins. Google also asks for a privacy policy link when you publish the sign-in screen.
+- **Cloudflare's free plan.** When its daily database limit is reached, the site stops until midnight UTC. Paying customers need the paid plan.
+- **Updates.** Scanners can only be updated over USB. A product needs updates over Wi-Fi.
+- **Device security.** The setup Wi-Fi has no password, so someone nearby could listen in while a customer types theirs. The saved token and Wi-Fi password are not encrypted on the board.
+- **Hardware rules.** Selling electronics brings testing and labeling duties, such as FCC rules in the US. Get advice before selling.
+- **Running it.** There are no alerts, no support tools and no tested way to restore the database.

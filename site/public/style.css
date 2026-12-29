@@ -32,7 +32,7 @@ button, .button {
   display: inline-block; min-height: 44px; padding: .6rem 1rem; border: 1px solid var(--accent); border-radius: 8px;
   background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
 }
-button.quiet { background: transparent; color: var(--accent); }
+button.quiet, .button.quiet { background: transparent; color: var(--accent); }
 input, select { min-height: 44px; width: 100%; padding: .5rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: inherit; font: inherit; }
 input[type="checkbox"] { width: 1.25rem; min-height: 1.25rem; }
 .inline { display: flex; gap: .5rem; margin: .75rem 0; }
@@ -42,3 +42,9 @@ input[type="checkbox"] { width: 1.25rem; min-height: 1.25rem; }
 .stack .check { display: flex; align-items: center; gap: .5rem; }
 .notice { background: var(--warn); padding: .7rem .9rem; border-radius: 8px; }
 .hint { color: var(--muted); font-size: .9rem; }
+details { background: var(--card); border-radius: 10px; padding: .75rem; margin-bottom: .75rem; }
+details[open] summary { margin-bottom: 1rem; }
+summary { cursor: pointer; }
+.after { margin-top: .75rem; }
+.code { font-size: 2.2rem; font-weight: 700; letter-spacing: .08em; margin: .5rem 0; }
+ol li { margin-bottom: .5rem; }
