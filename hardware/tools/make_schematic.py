@@ -166,6 +166,8 @@ P = {  # LCSC number, maker's part number, footprint
     "330R": ("C23138", "0603WAF3300T5E", ""), "1k": ("C21190", "0603WAF1001T5E", ""),
     "3.6k": ("C22980", "0603WAF3601T5E", ""), "4.7k": ("C23162", "0603WAF4701T5E", ""),
     "5.1k": ("C23186", "0603WAF5101T5E", ""), "10k": ("C25804", "0603WAF1002T5E", ""),
+    "15k": ("C22809", "0603WAF1502T5E", ""), "47k": ("C25819", "0603WAF4702T5E", ""),
+    "220pF": ("C1603", "CL10B221KB8NNNC", "Capacitor_SMD:C_0603_1608Metric"),
 }
 num = defaultdict(int)
 
@@ -195,7 +197,7 @@ load("Connector_Generic", "Conn_01x24", "Camera_FPC_24")
 load("Connector_Generic", "Conn_01x06"); load("Connector_Generic", "Conn_01x08")
 load("Connector", "TestPoint", footprint="TestPoint:TestPoint_Pad_D1.5mm"); load("Mechanical", "MountingHole", footprint="MountingHole:MountingHole_3.2mm_M3")
 load("RF_Module", "ESP32-S3-WROOM-1")
-load("Regulator_Switching", "AP63203WU")
+load("Regulator_Switching", "AP63200WU")
 load("Sensor_Distance", "VL53L1CXV0FY1", "VL53L4CX", footprint="Sensor_Distance:ST_VL53L1x",
      datasheet="https://www.st.com/resource/en/datasheet/vl53l4cx.pdf", description="Time-of-flight distance sensor, same pins as VL53L1X")
 load("LED", "WS2812B")
@@ -241,19 +243,22 @@ text(45.72, 70.0, "5.1k on CC1 and CC2 asks any USB-C charger for 5 V.\nUse a ch
 
 # ---------------------------------------------------------------- 2 3.3 V
 box(137.16, 12.7, 246.38, 96.52, "2  3.3 V supply, 2 A buck")
-u = place("AP63203WU", "U2", 175.26, 40.64, lcsc="C780769", mpn="AP63203WU-7", ref_at=(165.1, 33.02), val_at=(172.72, 33.02))
+u = place("AP63200WU", "U2", 175.26, 40.64, lcsc="C2071868", mpn="AP63200WU-7", ref_at=(165.1, 33.02), val_at=(172.72, 33.02))
 wire((154.94, 38.1), u["3"]); power((154.94, 38.1), "+5V"); wire((160.02, 38.1), (160.02, 43.18), u["2"])
 power(u["4"], "GND")
 num["C"] += 1
-cb = place("C", f"C{num['C']}", 190.5, 40.64, "100nF", 90, *P["100nF"], ref_at=(190.5, 34.29), val_at=(190.5, 46.99))
+cb = place("C", f"C{num['C']}", 190.5, 40.64, "100nF", 90, *P["100nF"], ref_at=(190.5, 34.29), val_at=(193.04, 45.72))
 lo, hi = sorted(cb.values()); wire(u["6"], lo)
 wire(hi, (196.85, 40.64), (196.85, 38.1)); wire(u["5"], (185.42, 38.1), (185.42, 36.83), (196.85, 36.83), (196.85, 38.1)); wire((196.85, 38.1), (200.66, 38.1))
-l = place("L", "L1", 204.47, 38.1, "4.7uH", 90, "C167874", "FNR4030S4R7MT", "Inductor_SMD:L_Changjiang_FNR4030S")
+l = place("L", "L1", 204.47, 38.1, "6.8uH", 90, "C167876", "FNR4030S6R8MT", "Inductor_SMD:L_Changjiang_FNR4030S")
 lo, hi = sorted(l.values()); wire((200.66, 38.1), lo); wire(hi, (219.71, 38.1)); power((219.71, 38.1), "+3V3"); wire((219.71, 38.1), (229.87, 38.1)); flag((229.87, 38.1))
-wire((213.36, 38.1), (213.36, 50.8), (186.69, 50.8), (186.69, 43.18), u["1"])
+wire(u["1"], (185.42, 50.8)); stub((185.42, 50.8), "FB", "r", 2.54)
+a = R(213.36, 48.26, "47k"); wire((213.36, 38.1), a["1"]); b = R(213.36, 60.96, "15k"); wire(a["2"], b["1"]); power(b["2"], "GND")
+c = C(226.06, 48.26, "220pF", None, None); wire((213.36, 40.64), (226.06, 40.64), c["1"]); wire(c["2"], (226.06, 54.61), (213.36, 54.61))
+stub((213.36, 54.61), "FB", "l", 2.54)
 label((198.12, 36.83), "SW")
 wire((196.85, 36.83), (198.12, 36.83))
-C(149.86, 74.93, "10uF", "+5V"); C(165.1, 74.93, "100nF", "+5V"); C(185.42, 74.93, "22uF", "+3V3"); C(200.66, 74.93, "22uF", "+3V3"); C(215.9, 74.93, "100nF", "+3V3")
+C(149.86, 74.93, "10uF", "+5V"); C(165.1, 74.93, "100nF", "+5V"); C(185.42, 74.93, "22uF", "+3V3"); C(200.66, 74.93, "22uF", "+3V3"); C(231.14, 74.93, "100nF", "+3V3")
 text(144.78, 87.63, "Worst case on 3.3 V is about 0.9 A: Wi-Fi 0.5,\ncamera 0.15, scanner 0.12, buzzer 0.1, distance sensor 0.04.", 1.27)
 
 # ---------------------------------------------------------------- 3 camera supplies
@@ -262,8 +267,8 @@ for name, y, net, lcsc, mpn, ref in (("ME6211C28M5", 33.02, "+2V8", "C53099", "M
     u = place(name, ref, 279.4, y, lcsc=lcsc, mpn=mpn, ref_at=(273.05, y - 7.62), val_at=(278.13, y - 7.62))
     wire((264.16, y - 2.54), u["1"]); wire((269.24, y - 2.54), (269.24, y), u["3"]); power((264.16, y - 2.54), "+3V3")
     power(u["2"], "GND"); wire(u["5"], (299.72, y - 2.54)); power((299.72, y - 2.54), net)
-    a = C(256.54, y + 6.35, "1uF", "+3V3"); a = C(299.72, y + 10.16, "1uF", None); wire((299.72, y - 2.54), a["1"]); power(a["2"], "GND")
-    a = C(312.42, y + 10.16, "100nF", None); wire((299.72, y - 2.54), (312.42, y - 2.54), a["1"]); power(a["2"], "GND")
+    a = C(256.54, y + 6.35, "1uF", "+3V3"); a = C(299.72, y + 10.16, "1uF", None); wire((299.72, y - 2.54), a["1"])
+    a = C(312.42, y + 10.16, "100nF", None); wire((299.72, y - 2.54), (312.42, y - 2.54), a["1"])
     nc(u["4"])
 
 # ---------------------------------------------------------------- 4 buttons
@@ -271,7 +276,7 @@ box(327.66, 12.7, 407.67, 96.52, "4  Reset, setup button, status light")
 a = R(347.98, 33.02, "10k"); power(a["1"], "+3V3"); wire(a["2"], (347.98, 41.91)); stub((347.98, 41.91), "EN", "l")
 c = C(347.98, 48.26, "1uF", None); wire((347.98, 41.91), c["1"])
 s = place("SW_Push", "SW1", 361.95, 41.91, "RESET", lcsc="C318884", mpn="TS-1187A-B-A-B", ref_at=(358.14, 35.56), val_at=(358.14, 45.72))
-power(c["2"], "GND"); wire((347.98, 41.91), s["1"]); wire(s["2"], (367.03, 52.07)); power((367.03, 52.07), "GND")
+wire((347.98, 41.91), s["1"]); wire(s["2"], (367.03, 52.07)); power((367.03, 52.07), "GND")
 a = R(347.98, 68.58, "10k"); power(a["1"], "+3V3"); wire(a["2"], (347.98, 77.47)); stub((347.98, 77.47), "BOOT", "l")
 s = place("SW_Push", "SW2", 361.95, 77.47, "SETUP / BOOT", lcsc="C318884", mpn="TS-1187A-B-A-B", ref_at=(358.14, 71.12), val_at=(354.33, 81.28))
 wire((347.98, 77.47), s["1"]); wire(s["2"], (367.03, 83.82)); power((367.03, 83.82), "GND")
@@ -315,13 +320,13 @@ for pin, net in cam.items():
         stub(p, net, "l", 5.08)
 a = R(238.76, 119.38, "4.7k"); power(a["1"], "+2V8"); stub(a["2"], "CAM_SDA", "d", 1.27)
 a = R(251.46, 119.38, "4.7k"); power(a["1"], "+2V8"); stub(a["2"], "CAM_SCL", "d", 1.27)
-a = R(264.16, 119.38, "10k"); power(a["1"], "+2V8"); wire(a["2"], (264.16, 125.73)); stub((264.16, 125.73), "CAM_RESET", "r", 2.54); c = C(264.16, 131.445 + 0.635, "1uF", None); wire((264.16, 125.73), c["1"]); power(c["2"], "GND")
+a = R(264.16, 119.38, "10k"); power(a["1"], "+2V8"); wire(a["2"], (264.16, 125.73)); stub((264.16, 125.73), "CAM_RESET", "r", 2.54); c = C(264.16, 131.445 + 0.635, "1uF", None); wire((264.16, 125.73), c["1"])
 a = R(238.76, 154.94, "10k"); power(a["2"], "GND"); stub(a["1"], "CAM_PWDN", "r", 2.54)
 a = R(270.51, 142.24, "33R", 90); lo, hi = sorted(a.values()); stub(lo, "CAM_XCLK", "l", 2.54); stub(hi, "CAM_XCLK_R", "r", 2.54)
 a = R(270.51, 163.83, "0R", 90, True); lo, hi = sorted(a.values()); stub(hi, "AF_GND", "r", 2.54); wire(lo, (264.16, 163.83)); power((264.16, 163.83), "GND")
 a = R(270.51, 154.94, "0R", 90, True); lo, hi = sorted(a.values()); stub(hi, "AF_VDD", "r", 2.54); wire(lo, (264.16, 154.94)); power((264.16, 154.94), "+3V3")
 C(238.76, 177.8, "100nF", "+2V8"); C(252.73, 177.8, "1uF", "+2V8"); C(266.7, 177.8, "100nF", "+1V5"); C(280.67, 177.8, "10uF", "+3V3")
-text(178.0, 179.5, "Fit R13 and R14 only for an autofocus OV5640. On other cameras\npins 23 and 24 can be data outputs, so they stay open.", 1.0)
+text(178.0, 179.5, f"Fit R{num['R'] - 1} and R{num['R']} only for an autofocus OV5640. On other cameras\npins 23 and 24 can be data outputs, so they stay open.", 1.0)
 
 # ---------------------------------------------------------------- 7 distance sensor
 box(295.91, 99.06, 407.67, 187.96, "7  Distance sensor: wakes the scan when an item is close")
@@ -344,7 +349,7 @@ a = R(60.96, 220.98, "330R", 90); lo, hi = sorted(a.values()); wire(u["4"], lo)
 prev = hi
 for i in range(8):
     x, y = 80.01 + (i % 4) * 33.02, 220.98 if i < 4 else 255.27
-    d = place("WS2812B", f"D{i + 2}", x, y, lcsc="C2761795", mpn="WS2812B-B/T", ref_at=(x + 2.54, y - 7.62), val_at=(x + 2.54, y + 7.62))
+    d = place("WS2812B", f"D{i + 2}", x, y, lcsc="C22461793", mpn="XL-5050RGBC-2812B-S", ref_at=(x + 2.54, y - 7.62), val_at=(x + 2.54, y + 7.62))
     if i == 4:
         wire(prev, (195.58, 220.98)); label((195.58, 220.98), "LIGHTS_ROW2"); wire(d["4"], (66.04, y)); label((66.04, y), "LIGHTS_ROW2", 180)
     else:

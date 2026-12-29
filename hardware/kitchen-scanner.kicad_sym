@@ -959,7 +959,7 @@
 		)
 		(embedded_fonts no)
 	)
-(symbol "AP63203WU"
+(symbol "AP63200WU"
 		(exclude_from_sim no)
 		(in_bom yes)
 		(on_board yes)
@@ -971,7 +971,7 @@
 				)
 			)
 		)
-		(property "Value" "AP63203WU"
+		(property "Value" "AP63200WU"
 			(at 2.54 6.35 0)
 			(effects
 				(font
@@ -997,7 +997,7 @@
 				(hide yes)
 			)
 		)
-		(property "Description" "2A, 1.1MHz Buck DC/DC Converter, fixed 3.3V output voltage, TSOT-23-6"
+		(property "Description" "2A, 500kHz Buck DC/DC Converter, adjustable output voltage, TSOT-23-6"
 			(at 0 0 0)
 			(effects
 				(font
@@ -1024,7 +1024,7 @@
 				(hide yes)
 			)
 		)
-		(symbol "AP63203WU_0_1"
+		(symbol "AP63200WU_0_1"
 			(rectangle
 				(start -7.62 5.08)
 				(end 7.62 -5.08)
@@ -1037,7 +1037,7 @@
 				)
 			)
 		)
-		(symbol "AP63203WU_1_1"
+		(symbol "AP63200WU_1_1"
 			(pin power_in line
 				(at -10.16 2.54 0)
 				(length 2.54)
