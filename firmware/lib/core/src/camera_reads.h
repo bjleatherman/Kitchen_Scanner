@@ -4,7 +4,7 @@
 
 #include "scan_gate.h"
 
-// For the build that reads barcodes with the camera and has no distance sensor. A barcode in
+// For reading barcodes with the camera, with no distance sensor. A barcode in
 // view stands in for an item being held up, so ScanGate's rules about repeats still apply.
 class CameraReads {
  public:
@@ -20,7 +20,7 @@ class CameraReads {
     return true;
   }
 
-  // What the distance sensor would say. Pass it to ScanGate::onDistance.
+  // What a distance sensor would say. Pass it to ScanGate::onDistance.
   int distance(uint64_t now) const { return seen_ && now - seenAt_ <= GONE_AFTER_MS ? 0 : ScanGate::NOTHING; }
 
  private:

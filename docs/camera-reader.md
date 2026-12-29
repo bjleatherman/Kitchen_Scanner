@@ -10,7 +10,11 @@ It reads:
 
 QR codes with no product number in them, such as links to a website, are ignored.
 
-It is slower and fussier than the module will be. There is no distance sensor in this build, so **anything readable in view counts as a scan**. Use it on a table, not over the open can.
+It is slower and fussier than the module will be.
+
+**With the VL53L4CX distance sensor connected**, only an item held close counts, as in the finished scanner. The usual limit is 12 cm, which may be nearer than the camera can focus. If so, raise it under the scanner's settings on the site.
+
+**Without it, anything readable in view counts as a scan.** Use it on a table, not over the open can.
 
 ## The builds
 
@@ -45,6 +49,8 @@ The monitor prints a line like this every 2 seconds:
 ```
 looking: 1.8 pictures/s, 430 ms each, sharpness 210
 ```
+
+The line below it shows the distance sensor's reading, or says there isn't one.
 
 1. Join the Wi-Fi network **Kitchen Camera** on your phone, with the password shown in the monitor. Stay connected if the phone warns that it has no internet.
 2. Open <http://192.168.4.1>. If the monitor has already scrolled past the password, press RESET. It changes each time.

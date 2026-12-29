@@ -16,15 +16,19 @@
 #include "setup_portal.h"
 #include "uploader.h"
 
+// The distance sensor's driver needs more than the usual 8 KB.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
 #if defined(BENCH_SCANNER_ONLY) && defined(CAMERA_READER)
 
 // Prints every read and shows the camera's view on a phone. Never joins your Wi-Fi.
-static bool working = false;
+static bool working = false, hasDistance = false;
 
 void setup() {
   Serial.begin(115200);
   delay(2000);  // time for the computer to notice the port, so the first lines are not lost
   working = camera::begin() && camera_reader::begin();
+  hasDistance = distance::begin();
   preview::begin();
 }
 
@@ -36,6 +40,8 @@ void loop() {
     lastRead = read.gtin;
     Serial.printf("%8lu ms  READ %s (%s)\n", millis(), read.gtin, read.sure ? "square code" : "striped code");
   }
+  static int mm = ScanGate::NOTHING;
+  if (hasDistance) distance::read(mm);
   if (millis() - lastReport >= 2000) {
     const camera_reader::Status s = camera_reader::status();
     if (working) {
@@ -43,6 +49,13 @@ void loop() {
                     (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.sharpness);
     } else {
       Serial.println("Camera not found. Unplug the board and press the camera board firmly onto it.");
+    }
+    if (!hasDistance) {
+      Serial.println("         no distance sensor");
+    } else if (mm == ScanGate::NOTHING) {
+      Serial.println("         distance sensor: nothing close");
+    } else {
+      Serial.printf("         distance sensor: %d mm\n", mm);
     }
     lastPictures = s.pictures;
     lastReport = millis();
@@ -81,6 +94,7 @@ static std::string photoOnlyScan;  // sent for the item now in view, if its barc
 
 #ifdef CAMERA_READER
 static CameraReads cameraReads;
+static bool hasDistance = false;
 static const char *nameOf(Event event) {
   switch (event) {
     case Event::Added: return "added";
@@ -137,6 +151,9 @@ void setup() {
 #ifdef CAMERA_READER
   sensorWorking = camera::begin() && camera_reader::begin();
   if (!sensorWorking) log_e("Camera not found, so nothing can be scanned.");
+  hasDistance = distance::begin();
+  Serial.println(hasDistance ? "Distance sensor found. Only items held close count."
+                             : "No distance sensor. Any barcode in view counts.");
 #else
   scanner::begin();
   sensorWorking = distance::begin();
@@ -152,7 +169,8 @@ void loop() {
 #ifdef CAMERA_READER
   camera_reader::Read read;
   const bool trusted = sensorWorking && camera_reader::next(read) && cameraReads.trust(nowMs(), read.gtin, read.sure);
-  gate.onDistance(nowMs(), cameraReads.distance(nowMs()));
+  int mm = cameraReads.distance(nowMs());
+  if (!hasDistance || distance::read(mm)) gate.onDistance(nowMs(), mm);
   if (trusted) {
     Serial.printf("Read %s\n", read.gtin);
     onCode(read.gtin);

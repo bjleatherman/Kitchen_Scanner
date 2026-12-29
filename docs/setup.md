@@ -94,7 +94,7 @@ SITE_URL=http://192.168.1.20:8787 pio run -e local -t upload
 | Part and pin | XIAO pin |
 | --- | --- |
 | Scanner TX, RX | D1, D3 |
-| Distance sensor SDA, SCL, GPIO | D4, D5, D0 |
+| Distance sensor (VL53L4CX) SDA, SCL, GPIO | D4, D5, D0 |
 | Buzzer | D6 |
 | Light strip data | D7 |
 
