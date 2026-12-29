@@ -329,7 +329,7 @@ export const Settings: FC<{
   </>
 );
 
-export const SignIn: FC<{ google: boolean; dev: boolean; failed: boolean; invited: boolean }> = (p) => (
+export const SignIn: FC<{ google: boolean; dev: boolean; failed: boolean; refused: boolean; invited: boolean }> = (p) => (
   <>
     <p>
       {p.invited
@@ -337,6 +337,7 @@ export const SignIn: FC<{ google: boolean; dev: boolean; failed: boolean; invite
         : "Scan what you throw away, and the replacement goes into your Kroger cart."}
     </p>
     {p.failed && <p class="notice" role="status">Google sign-in didn't finish. Please try again.</p>}
+    {p.refused && <p class="notice" role="status">This is a private site, and that Google account isn't on its list.</p>}
     {p.google && <Button action="/auth/google" label="Continue with Google" />}
     {p.google && <p class="hint">New here? This creates your account.</p>}
     {p.dev && (

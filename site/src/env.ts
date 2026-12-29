@@ -14,6 +14,11 @@ export interface Env {
   KROGER_CLIENT_ID?: string;
   KROGER_CLIENT_SECRET?: string;
   DEV_LOGIN?: string;
+  /** When "true", only the people in ALLOWED_EMAILS can sign in. An empty list lets nobody in. */
+  PRIVATE_SITE?: string;
+  ALLOWED_EMAILS?: string;
+  /** Stands in for Kroger's servers. Only test-site.tsx sets it. */
+  KROGER?: { fetch(url: string, init: RequestInit): Promise<Response> };
 }
 
 export interface User {

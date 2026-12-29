@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vi
 import { encrypt, sha256 } from "../src/crypto";
 import type { Env } from "../src/env";
 import worker from "../src/index";
+import { mayUse } from "../src/login";
 import { runScheduled } from "../src/scans";
 
 const env = rawEnv as unknown as Env;
@@ -402,8 +403,8 @@ describe("scanners", () => {
 
 describe("accounts", () => {
   /** Runs Google's round trip. `claims` changes what the pretend Google says. */
-  async function google(claims: Record<string, unknown> = {}, audience = "google-client") {
-    const start = await call("/auth/google", { method: "POST", headers: { Origin: ORIGIN } });
+  async function google(claims: Record<string, unknown> = {}, audience = "google-client", site = env) {
+    const start = await call("/auth/google", { method: "POST", headers: { Origin: new URL(site.SITE_URL).origin } }, site);
     const to = new URL(start.headers.get("Location")!);
     idToken = await new SignJWT({
       email: "cat@example.com", email_verified: true, name: "Cat", nonce: to.searchParams.get("nonce")!, ...claims,
@@ -413,7 +414,7 @@ describe("accounts", () => {
       .setIssuedAt().setExpirationTime("1h").sign(googleKey);
     return call(`/auth/google/callback?code=x&state=${to.searchParams.get("state")}`, {
       headers: { Cookie: cookiesFrom(start) },
-    });
+    }, site);
   }
 
   test("anyone with a Google account can sign up, and comes back to the same account", async () => {
@@ -468,6 +469,29 @@ describe("accounts", () => {
     expect(res.status).toBe(404);
   });
 
+  test("a private site lets in only the people on its list, and nobody if the list is missing", () => {
+    const site = { ...env, SITE_URL: "https://test.example", PRIVATE_SITE: "true" };
+    expect(mayUse(site, "ann@example.com")).toBe(false);
+    expect(mayUse({ ...site, ALLOWED_EMAILS: "" }, "")).toBe(false);
+    const listed = { ...site, ALLOWED_EMAILS: "Ann@example.com, bob@example.com" };
+    expect(mayUse(listed, "ann@example.com")).toBe(true);
+    expect(mayUse(listed, "eve@example.com")).toBe(false);
+    expect(mayUse(listed, "n@example.com")).toBe(false);
+    expect(mayUse({ ...env, SITE_URL: "https://grocery-scanner.app" }, "eve@example.com")).toBe(true);
+  });
+
+  test("a private site refuses a stranger's Google account, and ends the session of someone taken off the list", async () => {
+    const site = { ...env, SITE_URL: "https://test.example", PRIVATE_SITE: "true", ALLOWED_EMAILS: "cat@example.com" };
+    const users = await count("users");
+    expect((await google({ email: "eve@example.com" }, undefined, site)).headers.get("Location")).toBe("/login?refused=1");
+    expect(await count("users")).toBe(users);
+    const res = await google({}, undefined, site);
+    expect(res.headers.get("Location")).toBe("/");
+    const Cookie = cookiesFrom(res);
+    expect((await call("/", { headers: { Cookie } }, site)).status).toBe(200);
+    expect((await call("/", { headers: { Cookie } }, { ...site, ALLOWED_EMAILS: "" })).headers.get("Location")).toBe("/login");
+  });
+
   test("an invite lets one person share the household, and removing them ends it", async () => {
     await board.scan(MILK);
     const link = (await (await ann.post("/household/invite")).text()).match(/\/join\/[0-9a-f]{64}/)![0];
@@ -514,4 +538,10 @@ test("every page renders", async () => {
   await board.scan(MILK);
   const paths = ["/", "/list", "/items", `/items/${MILK_GTIN}`, `/items/${MILK_GTIN}?q=milk`, "/settings", "/account/delete"];
   for (const path of [...paths, "/login"]) expect((await ann.get(path)).status, path).toBe(200);
+});
+
+test("the live site has no simulate page", async () => {
+  expect((await ann.get("/simulate")).status).toBe(404);
+  expect((await ann.post("/simulate/scan", { code: MILK })).status).toBe(404);
+  expect(await ann.page("/")).not.toMatch(/simulate|Test site/i);
 });

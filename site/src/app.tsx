@@ -5,7 +5,7 @@ import {
   acceptInvite, createInvite, deleteAccount, findInvite, hasOwnData, members, removeMember,
 } from "./accounts";
 import { deviceApi } from "./device-api";
-import type { App, Ctx, Env } from "./env";
+import type { App, Ctx } from "./env";
 import {
   authorizeUrl, disconnect, finishSignIn, krogerConfigured, krogerStatus, KrogerUnavailable, searchByName,
   type KrogerProduct,
@@ -14,8 +14,7 @@ import {
   auth, devLogin, finishState, googleReady, rememberInvite, requireUser, sameSiteOnly, startState,
 } from "./login";
 import {
-  addListEntry, confirmInCart, dismissScan, getScan, pickProduct, putOnList, retryScan, runScheduled,
-  setItemProduct, type Picked, type Scan,
+  addListEntry, confirmInCart, dismissScan, getScan, pickProduct, putOnList, retryScan, setItemProduct, type Picked, type Scan,
 } from "./scans";
 import { createPairingCode, listScanners, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
 import {
@@ -23,7 +22,8 @@ import {
   type ItemRow, type ListRow, type ScanRow,
 } from "./views";
 
-const app = new Hono<App>();
+/** The whole site. index.ts puts it live, and test-site.tsx adds the simulate page to it. */
+export const app = new Hono<App>();
 
 app.route("/api/device", deviceApi);
 
@@ -48,7 +48,7 @@ app.use(async (c, next) => {
 });
 app.use(sameSiteOnly);
 
-const page = (c: Ctx, title: string, body: Child, options: { notice?: string; signedOut?: boolean } = {}) =>
+export const page = (c: Ctx, title: string, body: Child, options: { notice?: string; signedOut?: boolean } = {}) =>
   c.html(<Page title={title} path={c.req.path} {...options}>{body}</Page>);
 
 function when(c: Ctx) {
@@ -76,6 +76,7 @@ const signInPage = (c: Ctx, invited: boolean) =>
       google={googleReady(c.env)}
       dev={devLogin(c.env)}
       failed={c.req.query("failed") !== undefined}
+      refused={c.req.query("refused") !== undefined}
       invited={invited}
     />,
     { signedOut: true },
@@ -372,8 +373,3 @@ app.post("/kroger/disconnect", async (c) => {
   await disconnect(c.env, household(c));
   return c.redirect("/settings", 303);
 });
-
-export default {
-  fetch: app.fetch,
-  scheduled: (_event, env, ctx) => ctx.waitUntil(runScheduled(env)),
-} satisfies ExportedHandler<Env>;

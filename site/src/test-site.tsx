@@ -1,0 +1,348 @@
+import { Hono } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
+import { app, page } from "./app";
+import type { App, Ctx, Env } from "./env";
+import { krogerStatus } from "./kroger";
+import {
+  getMode, MODES, PRODUCTS, readCart, setMode, startOver, withPretendKroger, type CartRow, type Mode,
+} from "./pretend-kroger";
+import { PRETEND_PHOTO } from "./pretend-photo";
+import { getScan, runScheduled, type Scan } from "./scans";
+import { createPairingCode, findByToken, saveScanner, type Scanner } from "./scanners";
+import { newId } from "./crypto";
+
+// The entry point of the test site only (see "env.test" in wrangler.jsonc). It is the live site
+// plus this page. The live site's entry point is index.ts, which never loads this file.
+
+const COOKIE = "pretend_scanner";
+const DAY_S = 86_400;
+
+// ---- The pretend scanner: it talks to the same device API as a real one ----
+
+/** Sends a request the way a board would, through the whole site. */
+const send = (c: Ctx, method: string, path: string, body: string | Uint8Array<ArrayBuffer>, token?: string) =>
+  app.request(
+    `/api/device${path}`,
+    {
+      method,
+      body,
+      headers: {
+        "CF-Connecting-IP": c.req.header("CF-Connecting-IP") ?? "local",
+        "Content-Length": String(body.length),
+        ...(token && { Authorization: `Bearer ${token}` }),
+      },
+    },
+    c.env,
+    c.executionCtx,
+  );
+
+const tokenOf = (c: Ctx) => getCookie(c, COOKIE) ?? "";
+
+/** This browser's scanner, if it is still paired with the household of the person signed in. */
+async function pretendScanner(c: Ctx): Promise<Scanner | null> {
+  const scanner = tokenOf(c) ? await findByToken(c.env, tokenOf(c)) : null;
+  return scanner?.household_id === c.var.user.household_id ? scanner : null;
+}
+
+const back = (c: Ctx, params: Record<string, string>) =>
+  c.redirect(`/simulate?${new URLSearchParams(params)}`, 303);
+
+async function sendScan(c: Ctx, scan: { id: string; code: string | null; ageMs: number; replaces?: string }, photo?: File) {
+  if (!(await pretendScanner(c))) return back(c, {});
+  const token = tokenOf(c);
+  const res = await send(
+    c, "POST", "/scans",
+    JSON.stringify({ scan_id: scan.id, code: scan.code, age_ms: scan.ageMs, replaces: scan.replaces }),
+    token,
+  );
+  if (!res.ok) return back(c, { error: String(res.status) });
+  const { result, want_photo } = await res.json<{ result: string; want_photo: boolean }>();
+  const shown: Record<string, string> = { scan: scan.id, result };
+  if (want_photo) {
+    const jpeg = photo?.size
+      ? new Uint8Array(await photo.arrayBuffer())
+      : Uint8Array.from(atob(PRETEND_PHOTO), (ch) => ch.charCodeAt(0));
+    shown.photo = String((await send(c, "PUT", `/scans/${scan.id}/photo`, jpeg, token)).status);
+  }
+  return back(c, shown);
+}
+
+// ---- The page ----
+
+// Matches firmware/src/feedback.cpp.
+const RESULTS: Record<string, { color: string; light: string; meaning: string }> = {
+  added: { color: "#2ea043", light: "Green light", meaning: "In the cart, or on your own list" },
+  repeat: { color: "#d0d0d0", light: "White flash", meaning: "Same barcode within the cooldown, so it was ignored" },
+  needs_you: { color: "#f0a020", light: "Amber light, two low beeps", meaning: "Waiting for you on the Scans page" },
+  queued: { color: "#a050e0", light: "Purple light", meaning: "The site has it and will retry by itself" },
+  failed: { color: "#e03030", light: "Red light, one long low beep", meaning: "Not added" },
+};
+const PHOTO: Record<string, string> = {
+  "204": "It also sent a photo.",
+  "413": "The site refused the photo because it is over 1 MB.",
+  "400": "The site refused the photo because it is not a JPEG.",
+};
+const DONE: Record<string, string> = {
+  "checked-in": "The scanner checked in and picked up its settings.",
+  mode: "Pretend Kroger changed.",
+  job: "The 5-minute job ran.",
+  over: "Cleared. The scanner is still paired.",
+};
+
+const SAMPLES: [label: string, code: string][] = [
+  ...PRODUCTS.slice(0, 2).map((p): [string, string] => [p.name, p.barcode]),
+  [`${PRODUCTS[0]!.name}, as a QR code`, `https://example.com/01/00${PRODUCTS[0]!.barcode}`],
+  ["Something Kroger doesn't know", "9506000134352"],
+  ["Deli item weighed in the store", "201234500001"],
+  ["A QR code that isn't a product", "https://example.com/recipes"],
+];
+
+const Post = (p: { action: string; label: string; quiet?: boolean; fields?: Record<string, string> }) => (
+  <form method="post" action={`/simulate/${p.action}`}>
+    {Object.entries(p.fields ?? {}).map(([name, value]) => <input type="hidden" name={name} value={value} />)}
+    <button class={p.quiet ? "quiet" : undefined}>{p.label}</button>
+  </form>
+);
+
+const Answer = ({ result, scan, photo }: { result: string; scan: Scan; photo?: string }) => {
+  const r = RESULTS[result];
+  if (!r) return null;
+  return (
+    <section>
+      <h2>What the scanner did</h2>
+      <ul class="rows">
+        <li role="status">
+          <svg width="48" height="48" aria-hidden="true"><circle cx="24" cy="24" r="20" fill={r.color} stroke="#8888" /></svg>
+          <div class="grow">
+            <strong>{r.light}</strong>
+            <small>{scan.product_name ?? scan.gtin ?? scan.raw_code ?? "No barcode"} · {r.meaning}</small>
+            {scan.detail && <small>Site's note: {scan.detail}</small>}
+            {photo && <small>{PHOTO[photo] ?? `The site refused the photo (${photo}).`}</small>}
+          </div>
+        </li>
+      </ul>
+      <div class="actions after">
+        {scan.status === "needs_you" && <a class="button" href={`/scans/${scan.id}`}>Identify</a>}
+        <Post action="resend" label="Send it again, same scan ID" quiet fields={{ id: scan.id }} />
+        {!scan.raw_code && scan.status === "needs_you" && (
+          <Post action="scan" label="Now its barcode reads" quiet fields={{ code: PRODUCTS[0]!.barcode, replaces: scan.id }} />
+        )}
+      </div>
+    </section>
+  );
+};
+
+const Simulate = (p: { scanner: Scanner; mode: Mode; cart: CartRow[]; kroger: string; answer?: unknown }) => (
+  <>
+    {p.kroger !== "connected" && (
+      <p class="notice">
+        The pretend Kroger account isn't connected, so scans will show red. Connect it in <a href="/settings">Settings</a>.
+      </p>
+    )}
+    {p.answer}
+    <section>
+      <h2>Hold up an item</h2>
+      <div class="actions">
+        {SAMPLES.map(([label, code]) => <Post action="scan" label={label} quiet fields={{ code }} />)}
+        <Post action="scan" label="No readable barcode" quiet />
+      </div>
+      <form method="post" action="/simulate/scan" enctype="multipart/form-data" class="stack after">
+        <label>
+          Any barcode or QR code text
+          <input name="code" placeholder="Empty means no readable barcode" maxlength={512} autocomplete="off" autofocus />
+        </label>
+        <label>
+          When
+          <select name="age">
+            <option value="0">Just now</option>
+            <option value="300">5 minutes ago, while Wi-Fi was down</option>
+            <option value="7200">2 hours ago, while Wi-Fi was down</option>
+          </select>
+        </label>
+        <label>
+          Photo it takes, a JPEG under 1 MB (optional)
+          <input type="file" name="photo" accept="image/jpeg" />
+        </label>
+        <button>Scan</button>
+      </form>
+    </section>
+    <section>
+      <h2>Scanner</h2>
+      <p>
+        {p.scanner.name}: ignores repeats for {p.scanner.settings.cooldown_s} s, sees items within{" "}
+        {p.scanner.settings.present_mm} mm, takes a photo after {p.scanner.settings.photo_after_ms} ms, sound{" "}
+        {p.scanner.settings.sound ? "on" : "off"}. Change these in <a href="/settings">Settings</a>.
+      </p>
+      <Post action="check-in" label="Check in" quiet />
+    </section>
+    <section>
+      <h2>Pretend Kroger</h2>
+      <form method="post" action="/simulate/mode" class="inline">
+        <select name="mode" aria-label="How Kroger behaves">
+          {Object.entries(MODES).map(([value, label]) => (
+            <option value={value} selected={value === p.mode}>{label}</option>
+          ))}
+        </select>
+        <button>Set</button>
+      </form>
+      <p class="hint">This applies to everyone using the test site.</p>
+      <h2>Pretend cart</h2>
+      {p.cart.length === 0 ? <p>Empty.</p> : (
+        <ul class="rows">
+          {p.cart.map((i) => <li><span class="grow">{i.name ?? i.product_id}</span><span>× {i.quantity}</span></li>)}
+        </ul>
+      )}
+    </section>
+    <section>
+      <h2>Tools</h2>
+      <div class="actions">
+        <Post action="job" label="Run the 5-minute job now" quiet />
+        <Post action="start-over" label="Clear scans, items and cart" quiet />
+      </div>
+      <p class="hint">The job retries scans that are waiting for Kroger. It also runs by itself.</p>
+    </section>
+  </>
+);
+
+const simulate = new Hono<App>();
+
+simulate.get("/", async (c) => {
+  const scanner = await pretendScanner(c);
+  if (!scanner) {
+    return page(
+      c,
+      "Simulate",
+      <>
+        <p>Start with a pretend scanner. It pairs with your household and sends scans the same way a real one does.</p>
+        <Post action="pair" label="Pair a pretend scanner" />
+      </>,
+    );
+  }
+  const household = c.var.user.household_id;
+  const scan = c.req.query("scan") ? await getScan(c.env, household, c.req.query("scan")!) : null;
+  const error = c.req.query("error");
+  return page(
+    c,
+    "Simulate",
+    <Simulate
+      scanner={scanner}
+      mode={await getMode(c.env)}
+      cart={await readCart(c.env, household)}
+      kroger={await krogerStatus(c.env, household)}
+      answer={scan && <Answer result={c.req.query("result") ?? ""} scan={scan} photo={c.req.query("photo")} />}
+    />,
+    {
+      notice: error
+        ? `The site answered with error ${error}.${error === "429" ? " That's too many scans in a minute. A real scanner would try again." : ""}`
+        : DONE[c.req.query("done") ?? ""],
+    },
+  );
+});
+
+simulate.post("/pair", async (c) => {
+  const code = await createPairingCode(c.env, c.var.user.household_id);
+  const res = await send(c, "POST", "/pair", JSON.stringify({ code }));
+  if (!res.ok) return c.text("Pairing was refused. Wait a minute and try again.", 429);
+  const { token } = await res.json<{ token: string }>();
+  const scanner = (await findByToken(c.env, token))!;
+  await saveScanner(c.env, scanner.household_id, scanner.id, { name: "Pretend scanner", sound: "on" });
+  setCookie(c, COOKIE, token, {
+    httpOnly: true,
+    secure: new URL(c.env.SITE_URL).protocol === "https:",
+    sameSite: "Lax",
+    path: "/simulate",
+    maxAge: 365 * DAY_S,
+  });
+  await send(c, "POST", "/check-in", CHECK_IN, token);
+  return back(c, {});
+});
+
+simulate.post("/scan", async (c) => {
+  const form = await c.req.parseBody();
+  const field = (name: string) => (typeof form[name] === "string" ? form[name].trim() : "");
+  return sendScan(
+    c,
+    {
+      id: newId(),
+      code: field("code") || null,
+      ageMs: (Number(field("age")) || 0) * 1000,
+      replaces: field("replaces") || undefined,
+    },
+    form.photo instanceof File ? form.photo : undefined,
+  );
+});
+
+/** What a board does when it never heard the site's answer. It must not add a second item. */
+simulate.post("/resend", async (c) => {
+  const scan = await getScan(c.env, c.var.user.household_id, String((await c.req.parseBody()).id));
+  return scan ? sendScan(c, { id: scan.id, code: scan.raw_code, ageMs: Date.now() - scan.scanned_at }) : back(c, {});
+});
+
+const CHECK_IN = JSON.stringify({ firmware: "pretend", rssi: -50, queue_length: 0 });
+
+simulate.post("/check-in", async (c) => {
+  if (await pretendScanner(c)) await send(c, "POST", "/check-in", CHECK_IN, tokenOf(c));
+  return back(c, { done: "checked-in" });
+});
+
+simulate.post("/mode", async (c) => {
+  await setMode(c.env, String((await c.req.parseBody()).mode));
+  return back(c, { done: "mode" });
+});
+simulate.post("/job", async (c) => {
+  await runScheduled(c.env);
+  return back(c, { done: "job" });
+});
+simulate.post("/start-over", async (c) => {
+  await startOver(c.env, c.var.user.household_id);
+  return back(c, { done: "over" });
+});
+
+simulate.get("/kroger-sign-in", (c) => {
+  const to = (params: Record<string, string>) =>
+    `/kroger/callback?${new URLSearchParams({ state: c.req.query("state") ?? "", ...params })}`;
+  return page(
+    c,
+    "Pretend Kroger sign-in",
+    <>
+      <p>On the live site, this is Kroger's own sign-in page.</p>
+      <div class="actions">
+        <a class="button" href={to({ code: c.var.user.household_id })}>Allow</a>
+        <a class="button quiet" href={to({ error: "access_denied" })}>Refuse</a>
+      </div>
+    </>,
+  );
+});
+
+// Added after the live site's own routes, so its sign-in and same-site checks run first.
+app.route("/simulate", simulate);
+
+// ---- Changes to the live site's answers ----
+
+const KROGER_SIGN_IN = "https://api.kroger.com/v1/connect/oauth2/authorize?";
+
+/** Marks every page as the test site, and never sends anyone to Kroger's real sign-in. */
+function markAsTest(req: Request, res: Response): Response {
+  const to = res.headers.get("Location");
+  if (to?.startsWith(KROGER_SIGN_IN)) {
+    res = new Response(res.body, res);
+    res.headers.set("Location", `/simulate/kroger-sign-in?${to.slice(KROGER_SIGN_IN.length)}`);
+    return res;
+  }
+  if (!res.headers.get("Content-Type")?.startsWith("text/html")) return res;
+  const current = new URL(req.url).pathname === "/simulate" ? ' aria-current="page"' : "";
+  res = new HTMLRewriter()
+    .on("nav", { element: (e) => void e.append(`<a href="/simulate"${current}>Simulate</a>`, { html: true }) })
+    .on("main", {
+      element: (e) =>
+        void e.prepend('<p class="notice"><strong>Test site.</strong> Nothing here reaches a real Kroger cart.</p>', { html: true }),
+    })
+    .transform(res);
+  res.headers.set("X-Robots-Tag", "noindex");
+  return res;
+}
+
+export default {
+  fetch: async (req, env, ctx) => markAsTest(req, await app.fetch(req, withPretendKroger(env), ctx)),
+  scheduled: (_event, env, ctx) => ctx.waitUntil(runScheduled(withPretendKroger(env))),
+} satisfies ExportedHandler<Env>;
