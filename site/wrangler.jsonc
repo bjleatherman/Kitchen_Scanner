@@ -10,7 +10,7 @@
   "assets": { "directory": "./public" },
   // No database_id yet: the first `wrangler deploy` creates the database and writes the ID here.
   "d1_databases": [
-    { "binding": "DB", "database_name": "kitchen-scanner", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "kitchen-scanner", "database_id": "8ec79740-2183-49cb-927a-39ddbac875f2", "migrations_dir": "migrations" }
   ],
   // Retries lookups that failed because an outside service was down, and clears out old data.
   "triggers": { "crons": ["*/5 * * * *"] },
