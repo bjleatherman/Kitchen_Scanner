@@ -1,6 +1,6 @@
 # Read barcodes with the camera
 
-A stopgap until the scanner module arrives. It needs only the XIAO ESP32-S3 Sense with its camera and antenna attached. The parts for the finished scanner can stay unplugged.
+A stopgap until the scanner module arrives. It needs only the XIAO ESP32-S3 Sense with its camera and antenna attached. The distance sensor, light strip and buzzer are used if they're connected, on the pins in [the setup guide](setup.md#5-a-scanner).
 
 It reads:
 
@@ -42,6 +42,10 @@ These steps are for Windows PowerShell.
 
 If the upload can't find the board, unplug it, hold the small **BOOT** button while plugging it back in, and upload again. Then press **RESET**.
 
+## Check the parts
+
+Each time `camera-bench` starts, it tests the lights and buzzer: green, then amber with two beeps, then red with a long low beep. After that the lights are dim white, turn blue when the distance sensor sees something within 12 cm, and flash green with a beep on every read. Blinking red means the camera wasn't found. Any part you haven't connected is skipped.
+
 ## Find the distance that works
 
 The monitor prints a line like this every 2 seconds:
@@ -79,7 +83,7 @@ The camera's focus is fixed, probably for things farther away. A UPC needs its t
 
 3. On a phone, join the Wi-Fi network **Kitchen Scanner** and fill in the page that opens.
 
-The board's own small light stands in for the light strip:
+If the light strip isn't connected, the board's own small light stands in for it:
 
 | Light | Meaning |
 | --- | --- |
@@ -90,4 +94,4 @@ The board's own small light stands in for the light strip:
 
 To switch between the test and live sites, upload the other build, hold **BOOT** for 3 seconds, and pair again with a code from that site.
 
-The same barcode is ignored for 10 seconds, as usual.
+The same barcode is ignored for 10 seconds, as usual. With the distance sensor, an item held close for 6 seconds without a readable barcode is sent as a photo, for you to sort out on the site.

@@ -23,10 +23,20 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 // Prints every read and shows the camera's view on a phone. Never joins your Wi-Fi.
 static bool working = false, hasDistance = false;
+constexpr int CLOSE_MM = 120;  // the lights turn blue, like a finished scanner on its usual setting
 
 void setup() {
   Serial.begin(115200);
+  feedback::begin();
   delay(2000);  // time for the computer to notice the port, so the first lines are not lost
+  // Shows whether the lights and buzzer are wired up: green, amber with two beeps, then red
+  // with a long beep.
+  Serial.println("Testing the lights and buzzer");
+  for (const auto event : {feedback::Event::Added, feedback::Event::NeedsYou, feedback::Event::Failed}) {
+    feedback::show(event);
+    for (const uint32_t start = millis(); millis() - start < 1000; delay(1)) feedback::update();
+  }
+  Serial.println("Starting the camera");
   working = camera::begin() && camera_reader::begin();
   hasDistance = distance::begin();
   preview::begin();
@@ -38,6 +48,7 @@ void loop() {
   camera_reader::Read read;
   if (working && camera_reader::next(read)) {
     lastRead = read.gtin;
+    feedback::show(feedback::Event::CodeRead);
     Serial.printf("%8lu ms  READ %s (%s)\n", millis(), read.gtin, read.sure ? "square code" : "striped code");
   }
   static int mm = ScanGate::NOTHING;
@@ -60,6 +71,10 @@ void loop() {
     lastPictures = s.pictures;
     lastReport = millis();
   }
+  feedback::setBase(!working                                       ? feedback::Base::Broken
+                    : mm != ScanGate::NOTHING && mm <= CLOSE_MM ? feedback::Base::ItemSeen
+                                                                : feedback::Base::Ready);
+  feedback::update();
   preview::update(lastRead);
   delay(1);
 }
@@ -95,6 +110,7 @@ static std::string photoOnlyScan;  // sent for the item now in view, if its barc
 #ifdef CAMERA_READER
 static CameraReads cameraReads;
 static bool hasDistance = false;
+constexpr uint32_t CAMERA_PHOTO_AFTER_MS = 6000;
 static const char *nameOf(Event event) {
   switch (event) {
     case Event::Added: return "added";
@@ -151,6 +167,9 @@ void setup() {
 #ifdef CAMERA_READER
   sensorWorking = camera::begin() && camera_reader::begin();
   if (!sensorWorking) log_e("Camera not found, so nothing can be scanned.");
+  ScanGate::Config usual;
+  usual.photoAfterMs = CAMERA_PHOTO_AFTER_MS;
+  gate.configure(usual);
   hasDistance = distance::begin();
   Serial.println(hasDistance ? "Distance sensor found. Only items held close count."
                              : "No distance sensor. Any barcode in view counts.");
@@ -195,6 +214,10 @@ void loop() {
 
   uploader::Settings settings;
   if (uploader::newSettings(settings)) {
+#ifdef CAMERA_READER
+    // The camera needs longer to read a barcode, so wait longer before calling it unreadable.
+    settings.gate.photoAfterMs = max<uint32_t>(settings.gate.photoAfterMs, CAMERA_PHOTO_AFTER_MS);
+#endif
     gate.configure(settings.gate);
     feedback::setSound(settings.sound);
   }
