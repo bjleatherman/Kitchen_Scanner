@@ -276,6 +276,12 @@ dt { color: var(--muted); } dd { margin: 0; text-align: end; font-weight: 600; o
 
 .ticket { justify-items: center; padding-block: 1.5rem; text-align: center; gap: .3rem; }
 .code { font-size: clamp(2.1rem, 11vw, 3.4rem); font-weight: 800; letter-spacing: .06em; line-height: 1.1; user-select: all; white-space: nowrap; }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem .8rem; align-items: start; }
+.fields .whole { grid-column: 1 / -1; }
+.unsure { display: flex; align-items: center; gap: .5rem; color: var(--warn); font-weight: 600; }
+.compare { list-style: none; margin: 0; padding: 0; display: grid; gap: .8rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); }
+.compare dl { display: grid; grid-template-columns: auto 1fr; gap: .35rem 1rem; margin: 0; }
+.compare dd { margin: 0; text-align: start; }
 .waiting { display: flex; align-items: center; gap: .7rem; color: var(--muted); }
 .spinner { flex: none; border-color: var(--muted); border-right-color: transparent; }
 

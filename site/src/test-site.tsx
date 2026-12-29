@@ -2,8 +2,9 @@ import { Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import type { Child } from "hono/jsx";
 import { app, page } from "./app";
-import { Button, Confirm, Tab, Thumb } from "./ui";
+import { Button, Confirm, Icon, Tab, Thumb } from "./ui";
 import type { App, Ctx, Env } from "./env";
+import { isReady, MODELS, readWith, sawProduct, type Read } from "./photo-reader";
 import { krogerStatus } from "./kroger";
 import {
   getMode, MODES, PRODUCTS, readCart, setMode, startOver, withPretendKroger, type CartRow, type Mode,
@@ -84,6 +85,11 @@ const PHOTO: Record<string, string> = {
   "413": "The site refused the photo because it is over 1 MB.",
   "400": "The site refused the photo because it is not a JPEG.",
 };
+const READING_LABELS: [keyof Read["reading"], string][] = [
+  ["brand", "Brand"], ["product", "Product"], ["variety", "Flavor or kind"], ["size", "Size"], ["pack_count", "In the pack"],
+  ["category", "Type"], ["other", "Also on it"], ["unsure", "Not sure about"],
+];
+
 const DONE: Record<string, string> = {
   "checked-in": "The scanner checked in and picked up its settings.",
   mode: "Pretend Kroger changed.",
@@ -132,6 +138,10 @@ const Answer = ({ result, scan, photo }: { result: string; scan: Scan; photo?: s
 
 const Simulate = (p: { scanner: Scanner; mode: Mode; cart: CartRow[]; kroger: string; answer?: Child }) => (
   <>
+    <a class="card item" href="/simulate/photo">
+      <span class="grow"><strong>Compare photo readers</strong><small>Give one photo to several AI models and see what each one reads.</small></span>
+      <Icon name="next" />
+    </a>
     {p.kroger !== "connected" && (
       <div class="notice">
         <p>The pretend Kroger account isn't connected, so scans will show red.</p>
@@ -194,8 +204,8 @@ const Simulate = (p: { scanner: Scanner; mode: Mode; cart: CartRow[]; kroger: st
               </select>
             </label>
             <label>
-              Photo it takes, a JPEG under 1 MB (optional)
-              <input type="file" name="photo" accept="image/jpeg" />
+              Photo it takes (optional)
+              <input type="file" name="photo" accept="image/*" data-shrink />
             </label>
             <button>Scan</button>
           </form>
@@ -205,7 +215,7 @@ const Simulate = (p: { scanner: Scanner; mode: Mode; cart: CartRow[]; kroger: st
           <div class="card">
             <p>
               {p.scanner.name}: ignores repeats for {p.scanner.settings.cooldown_s} s, sees items within{" "}
-              {p.scanner.settings.present_mm} mm, takes a photo after {p.scanner.settings.photo_after_ms} ms, sound{" "}
+              {p.scanner.settings.present_mm} mm, takes a photo after {p.scanner.settings.photo_after_ms} ms, gives {p.scanner.settings.turn_ms} ms to turn an item around, sound{" "}
               {p.scanner.settings.sound ? "on" : "off"}. <a href={`/scanners/${p.scanner.id}`}>Change these</a>
             </p>
             <div class="actions">
@@ -315,6 +325,89 @@ simulate.post("/job", async (c) => {
 simulate.post("/start-over", async (c) => {
   await startOver(c.env, c.var.user.household_id);
   return back(c, { done: "over" });
+});
+
+// ---- One photo, several AI models ----
+
+type Compared = { name: string } & ({ read: Read } | { error: string });
+
+const money = (dollars: number) => (dollars === 0 ? "cost not reported" : `$${dollars.toFixed(5)}`);
+
+const Compare = ({ env, results, error }: { env: Env; results?: Compared[]; error?: string }) => (
+  <>
+    <form method="post" action="/simulate/photo" enctype="multipart/form-data" class="card stack">
+      {error && <p class="unsure" role="status">{error}</p>}
+      <label>
+        Photo of a package
+        <input type="file" name="photo" accept="image/*" data-shrink required />
+        <small>From your phone or computer. It's shrunk to the scanner camera's size first, and isn't saved.</small>
+      </label>
+      <fieldset>
+        <legend>Models to ask</legend>
+        {Object.entries(MODELS).map(([name, m]) => (
+          <label class="choice">
+            <input type="checkbox" name="model" value={name} checked={isReady(env, m)} disabled={!isReady(env, m)} />
+            <span class="grow">{m.label}<small>{m.company === "Claude" ? "Paid, by API key" : "Cloudflare, within its free daily allowance"}</small></span>
+          </label>
+        ))}
+      </fieldset>
+      {!env.ANTHROPIC_API_KEY && <small>To compare Claude too, add the ANTHROPIC_API_KEY secret to this site. See docs/photo-reading.md.</small>}
+      <button>Compare</button>
+    </form>
+    {results && (
+      <section id="results">
+        <h2>What each one read</h2>
+        <ul class="compare">
+          {results.map((r) => (
+            <li class="card">
+              <div>
+                <strong>{MODELS[r.name]!.label}</strong>
+                <small>{"read" in r ? `${(r.read.ms / 1000).toFixed(1)} s, ${money(r.read.dollars)}` : "No answer"}</small>
+              </div>
+              {"error" in r ? <p>{r.error}</p> : (
+                <>
+                  {!sawProduct(r.read.reading) && <p>It saw no product.</p>}
+                  <dl>
+                    {READING_LABELS.filter(([key]) => r.read.reading[key]).map(([key, label]) => (
+                      <><dt>{label}</dt><dd>{r.read.reading[key]}</dd></>
+                    ))}
+                  </dl>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+        <p class="hint">Costs are at list price. Cloudflare's first 10,000 units a day are free. To change which model the scanner's photos use, see PHOTO_READERS in site/wrangler.jsonc.</p>
+      </section>
+    )}
+  </>
+);
+
+const comparePage = (c: Ctx, props: { results?: Compared[]; error?: string } = {}) =>
+  page(c, "Compare photo readers", <Compare env={c.env} {...props} />, {
+    back: { href: "/simulate", label: "Simulate" }, lead: "The same photo, read by each AI model.",
+  });
+
+simulate.get("/photo", (c) => comparePage(c));
+simulate.post("/photo", async (c) => {
+  const form = await c.req.parseBody({ all: true });
+  const photo = [form.photo].flat()[0];
+  const jpeg = photo instanceof File ? new Uint8Array(await photo.arrayBuffer()) : new Uint8Array();
+  if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return comparePage(c, { error: "That isn't a JPEG photo." });
+  if (jpeg.length > 4_000_000) return comparePage(c, { error: "That photo is over 4 MB." });
+  const names = [form.model].flat().filter((n): n is string =>
+    typeof n === "string" && Object.hasOwn(MODELS, n) && isReady(c.env, MODELS[n]!));
+  if (!names.length) return comparePage(c, { error: "Choose at least one model." });
+  const { success } = await c.env.LIMIT_SEARCH.limit({ key: `compare:${c.var.user.household_id}` });
+  if (!success) return comparePage(c, { error: "That's a lot of photos. Try again in a minute." });
+  const results = await Promise.all(names.map(async (name): Promise<Compared> => {
+    try {
+      return { name, read: await readWith(c.env, name, jpeg, 60_000) };
+    } catch (e) {
+      return { name, error: e instanceof Error ? e.message : String(e) };
+    }
+  }));
+  return comparePage(c, { results });
 });
 
 simulate.get("/kroger-sign-in", (c) => {
