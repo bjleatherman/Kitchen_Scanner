@@ -50,7 +50,7 @@ If the upload can't find the board, unplug it, hold the small **BOOT** button wh
 
 ## Check the parts
 
-Each time `camera-bench` starts, it tests the lights and buzzer: green, then amber with two beeps, then red with a long low beep. Three loud beeps follow. After that the lights are dim white, turn bright white when the distance sensor sees something within 25 cm, to light up the barcode, with a blink and a tick as each picture is taken, and flash green with a beep on every read. Blinking red means the camera didn't start; the monitor repeats the reason every 2 seconds. If the test colors come out mixed, or the last two lights stay dark, change `LIGHTS_HAVE_WHITE` in `firmware/include/config.h`: true for an RGBW stick, false for RGB. Any part you haven't connected is skipped.
+Each time `camera-bench` starts, it tests the lights and buzzer: green, then amber with two beeps, then red with a long low beep. Three loud beeps follow. After that the lights are dim white, go off after 45 seconds with nothing to do, turn bright white when the distance sensor sees something within 25 cm, to light up the barcode, with a blink and a tick as each picture is taken, and flash green with a beep on every read. Blinking red means the camera didn't start; the monitor repeats the reason every 2 seconds. If the test colors come out mixed, or the last two lights stay dark, change `LIGHTS_HAVE_WHITE` in `firmware/include/config.h`: true for an RGBW stick, false for RGB. Any part you haven't connected is skipped.
 
 ## Find the distance that works
 
