@@ -1,0 +1,144 @@
+import type { Env } from "./env";
+
+// Used only by the test site. Answers like Kroger's servers would, and writes "cart adds" to a
+// table in the test database. Nothing in this file can reach a real cart: the only requests it
+// passes on to Kroger are product searches, and only if the test site was given its own Kroger ID.
+
+export const MODES = {
+  working: "Everything works",
+  search_down: "Product search is down",
+  cart_unclear: "Cart gives no clear answer",
+  cart_refuses: "Cart refuses the item",
+  signed_out: "Kroger has signed you out",
+} as const;
+export type Mode = keyof typeof MODES;
+
+/** Barcodes and names are examples. The ID is the barcode without its check digit, padded to 13. */
+export const PRODUCTS = [
+  { barcode: "011110417008", id: "0001111041700", name: "Pretend Milk", size: "1 gal" },
+  { barcode: "011110990013", id: "0001111099001", name: "Pretend Paper Towels", size: "6 rolls" },
+  { barcode: "011110990020", id: "0001111099002", name: "Pretend Black Beans", size: "15 oz" },
+  { barcode: "011110990037", id: "0001111099003", name: "Pretend Dish Soap", size: "24 fl oz" },
+  { barcode: "011110990044", id: "0001111099004", name: "Pretend Coffee", size: "12 oz" },
+];
+
+export interface CartRow { product_id: string; name: string | null; quantity: number }
+
+// Made here rather than in migrations/, which also run on the live database.
+const TABLES = [
+  "CREATE TABLE IF NOT EXISTS pretend_kroger (id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL)",
+  `CREATE TABLE IF NOT EXISTS pretend_cart (
+     household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+     product_id TEXT NOT NULL, quantity INTEGER NOT NULL, PRIMARY KEY (household_id, product_id))`,
+];
+
+async function db(env: Env): Promise<D1Database> {
+  await env.DB.batch(TABLES.map((t) => env.DB.prepare(t)));
+  return env.DB;
+}
+
+export async function getMode(env: Env): Promise<Mode> {
+  const mode = await (await db(env)).prepare("SELECT mode FROM pretend_kroger").first<string>("mode");
+  return mode && mode in MODES ? (mode as Mode) : "working";
+}
+
+/** One setting for the whole test site, because product searches don't say who they are for. */
+export async function setMode(env: Env, mode: string): Promise<void> {
+  if (!Object.hasOwn(MODES, mode)) return;
+  await (await db(env)).prepare("INSERT OR REPLACE INTO pretend_kroger VALUES (1, ?)").bind(mode).run();
+}
+
+export async function readCart(env: Env, household: string): Promise<CartRow[]> {
+  const { results } = await (await db(env))
+    .prepare(
+      `SELECT p.product_id, p.quantity, (SELECT MAX(product_name) FROM scans s
+         WHERE s.household_id = p.household_id AND s.product_id = p.product_id) AS name
+       FROM pretend_cart p WHERE p.household_id = ? ORDER BY p.rowid`,
+    )
+    .bind(household)
+    .all<CartRow>();
+  return results;
+}
+
+/** Forgets every scan, saved item, lookup and cart add of a household. Keeps its scanners and members. */
+export async function startOver(env: Env, household: string): Promise<void> {
+  const d = await db(env);
+  await d.batch([
+    ...["scans", "items", "pretend_cart"].map((t) =>
+      d.prepare(`DELETE FROM ${t} WHERE household_id = ?`).bind(household),
+    ),
+    // Shared by all test households, and only a cache.
+    d.prepare("DELETE FROM catalog"),
+    d.prepare("DELETE FROM pretend_kroger"),
+  ]);
+}
+
+const TOKEN = "pretend-";
+
+const asKrogerWrites = (p: (typeof PRODUCTS)[number]) => ({
+  productId: p.id, upc: p.id, description: p.name, brand: "Pretend", items: [{ size: p.size }],
+});
+
+async function answer(env: Env, url: URL, init: RequestInit, realSearch: boolean): Promise<Response> {
+  const mode = await getMode(env);
+  const path = url.pathname;
+
+  if (path.endsWith("/connect/oauth2/token")) {
+    const form = new URLSearchParams(String(init.body));
+    const grant = form.get("grant_type");
+    if (grant === "client_credentials") {
+      return realSearch ? fetch(url, init) : Response.json({ access_token: "pretend-app", expires_in: 1800 });
+    }
+    if (grant === "refresh_token" && mode === "signed_out") return new Response(null, { status: 400 });
+    // The pretend sign-in page passes the household ID as the code.
+    const token = grant === "refresh_token" ? form.get("refresh_token") : TOKEN + form.get("code");
+    return Response.json({ access_token: token, refresh_token: token, expires_in: 1800 });
+  }
+
+  if (path.endsWith("/products") && (init.method ?? "GET") === "GET") {
+    if (mode === "search_down") return new Response(null, { status: 503 });
+    const id = url.searchParams.get("filter.productId");
+    const pretend = PRODUCTS.find((p) => p.id === id);
+    if (pretend) return Response.json({ data: [asKrogerWrites(pretend)] });
+    if (realSearch) return fetch(url, init);
+    if (id) return Response.json({ data: [] });
+    const words = (url.searchParams.get("filter.term") ?? "").toLowerCase().split(" ");
+    const hits = PRODUCTS.filter((p) => words.some((w) => p.name.toLowerCase().includes(w)));
+    // Always offer something, so that any item can be identified.
+    return Response.json({ data: (hits.length ? hits : PRODUCTS).map(asKrogerWrites) });
+  }
+
+  if (path.endsWith("/cart/add")) {
+    if (mode === "signed_out") return new Response(null, { status: 401 });
+    if (mode === "cart_unclear") return new Response(null, { status: 502 });
+    if (mode === "cart_refuses") return new Response(null, { status: 400 });
+    const token = new Headers(init.headers).get("Authorization")?.replace(/^Bearer /, "") ?? "";
+    if (!token.startsWith(TOKEN)) return new Response(null, { status: 401 });
+    const { items } = JSON.parse(String(init.body)) as { items: { upc: string; quantity: number }[] };
+    const d = await db(env);
+    await d.batch(
+      items.map((i) =>
+        d.prepare(
+          `INSERT INTO pretend_cart (household_id, product_id, quantity) VALUES (?, ?, ?)
+           ON CONFLICT DO UPDATE SET quantity = quantity + excluded.quantity`,
+        ).bind(token.slice(TOKEN.length), i.upc, i.quantity),
+      ),
+    );
+    return new Response(null, { status: 204 });
+  }
+
+  return new Response(null, { status: 404 });
+}
+
+/** The same settings, but with the pretend Kroger in place of the real one. */
+export function withPretendKroger(env: Env): Env {
+  const realSearch = Boolean(env.KROGER_CLIENT_ID && env.KROGER_CLIENT_SECRET);
+  return {
+    ...env,
+    KROGER_CLIENT_ID: env.KROGER_CLIENT_ID || "pretend",
+    KROGER_CLIENT_SECRET: env.KROGER_CLIENT_SECRET || "pretend",
+    // It only ever encrypts pretend tokens here, so it doesn't have to be secret.
+    TOKEN_KEY: env.TOKEN_KEY || "0".repeat(64),
+    KROGER: { fetch: (url, init) => answer(env, new URL(url), init, realSearch) },
+  };
+}
