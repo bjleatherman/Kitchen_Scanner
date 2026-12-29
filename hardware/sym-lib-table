@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "kitchen-scanner")(type "KiCad")(uri "${KIPRJMOD}/kitchen-scanner.kicad_sym")(options "")(descr "Every symbol this board uses"))
+)
