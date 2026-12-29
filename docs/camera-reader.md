@@ -50,7 +50,7 @@ If the upload can't find the board, unplug it, hold the small **BOOT** button wh
 
 ## Check the parts
 
-Each time `camera-bench` starts, it tests the lights and buzzer: green, then amber with two beeps, then red with a long low beep. Three loud beeps follow. After that the lights are dim white, turn bright white when the distance sensor sees something within 25 cm, to light up the barcode, and flash green with a beep on every read. Blinking red means the camera didn't start; the monitor repeats the reason every 2 seconds. If the test colors come out mixed, or the last two lights stay dark, change `LIGHTS_HAVE_WHITE` in `firmware/include/config.h`: true for an RGBW stick, false for RGB. Any part you haven't connected is skipped.
+Each time `camera-bench` starts, it tests the lights and buzzer: green, then amber with two beeps, then red with a long low beep. Three loud beeps follow. After that the lights are dim white, turn bright white when the distance sensor sees something within 25 cm, to light up the barcode, with a blink and a tick as each picture is taken, and flash green with a beep on every read. Blinking red means the camera didn't start; the monitor repeats the reason every 2 seconds. If the test colors come out mixed, or the last two lights stay dark, change `LIGHTS_HAVE_WHITE` in `firmware/include/config.h`: true for an RGBW stick, false for RGB. Any part you haven't connected is skipped.
 
 ## Find the distance that works
 
@@ -66,6 +66,8 @@ The line below it shows the distance sensor's reading, or says there isn't one.
 2. Open <http://192.168.4.1>.
 3. In bright light, hold a package still about 25 cm from the camera, then slowly bring it closer. Watch where the bars look sharpest. Sharpness is only comparable for the same package.
 4. A read shows up as `READ 0011110417008 (striped code)`, on the phone too.
+
+**When to hold still:** the lights blink off for a moment, and `camera-bench` ticks, right after each picture is taken. Move the package just after a blink, then hold it still until the next one. The lights also turn blue one by one. When all 8 are blue, after 6 seconds, it double-clicks and takes a photo to send to the site. It keeps trying to read before and after that.
 
 Tilt shiny packages slightly so the light doesn't reflect into the camera.
 

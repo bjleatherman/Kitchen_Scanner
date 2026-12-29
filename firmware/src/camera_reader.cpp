@@ -20,7 +20,7 @@ constexpr int STRIP_BYTES = MAX_WIDTH * 16 * 2;  // the decoder hands over 8 or 
 uint8_t *gray, *half, *strip;
 int width = 0, height = 0;
 QueueHandle_t reads;
-std::atomic<uint32_t> pictures{0}, lastMs{0}, unpackMs{0}, stripesMs{0}, sharpness{0};
+std::atomic<uint32_t> taken{0}, pictures{0}, lastMs{0}, unpackMs{0}, stripesMs{0}, sharpness{0};
 
 // Unpacks the camera's JPEG, keeping only the brightness.
 bool unpack(uint8_t *jpeg, size_t size) {
@@ -109,6 +109,7 @@ void run(void *) {
       delay(100);
       continue;
     }
+    taken++;
     const uint32_t start = millis();
     const bool ok = unpack(frame->buf, frame->len);
     esp_camera_fb_return(frame);
@@ -149,7 +150,7 @@ bool begin() {
 }
 
 bool next(Read &read) { return xQueueReceive(reads, &read, 0) == pdTRUE; }
-Status status() { return {pictures, lastMs, unpackMs, stripesMs, sharpness}; }
+Status status() { return {taken, pictures, lastMs, unpackMs, stripesMs, sharpness}; }
 
 }  // namespace camera_reader
 #endif

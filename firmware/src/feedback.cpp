@@ -19,6 +19,12 @@ Base base = Base::Connecting;
 uint32_t shown = 0xFFFFFFFF;
 uint32_t eventColor = 0;
 uint32_t eventStart = 0, eventLength = 0;
+#ifdef CAMERA_READER
+constexpr uint32_t BLINK_MS = 70;
+int countdown = 0;
+bool blinking = false;
+uint32_t blinkStart = 0;
+#endif
 bool trouble = false;  // the last event was bad news
 
 Tone tones[3];
@@ -73,6 +79,16 @@ void begin() {
 #endif
 }
 
+#ifdef CAMERA_READER
+void setCountdown(int lights) { countdown = lights; }
+
+void pictureTaken(bool tick) {
+  blinkStart = millis();
+  blinking = true;
+  if (tick && toneAt >= toneCount) play({{4000, 8}});
+}
+#endif
+
 void setSound(bool on) { soundOn = on; }
 void setBase(Base next) { base = next; }
 
@@ -83,7 +99,14 @@ void show(Event event) {
       light(rgb(0, 90, 0), 150);
       play({{4000, 80}});
       break;
+#ifdef CAMERA_READER
+    case Event::PhotoTaken:
+      light(rgb(0, 30, 160), 500);
+      play({{3000, 20}, {0, 60}, {2000, 20}});
+      break;
+#else
     case Event::PhotoTaken: light(rgb(0, 40, 90), 150); break;
+#endif
     case Event::Added: light(rgb(0, 70, 0), 2000); break;
     case Event::Repeat: light(rgb(70, 70, 70), 200); break;
     case Event::NeedsYou:
@@ -114,6 +137,20 @@ void update() {
   digitalWrite(PIN_BOARD_LED, lit ? LOW : HIGH);
 #endif
   const uint32_t color = eventLength ? eventColor : baseColor();
+#ifdef CAMERA_READER
+  if (blinking && now - blinkStart >= BLINK_MS) blinking = false;
+  if (!eventLength && base == Base::ItemSeen) {
+    // Blue goes on top of the white, so the barcode stays lit.
+    const uint32_t blue = LIGHTS_HAVE_WHITE ? color | rgb(0, 0, 120) : rgb(20, 20, 160);
+    const uint32_t key = 0xFE000000 | uint32_t(blinking) << 8 | uint32_t(countdown);  // no color looks like this
+    if (key != shown) {
+      shown = key;
+      for (int i = 0; i < LIGHT_COUNT; i++) lights.setPixelColor(i, blinking ? 0 : i < countdown ? blue : color);
+      lights.show();
+    }
+    return;
+  }
+#endif
   if (color != shown) {
     shown = color;
     lights.fill(color);

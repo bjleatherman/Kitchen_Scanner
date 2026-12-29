@@ -14,7 +14,7 @@ namespace preview {
 namespace {
 
 WebServer server(80);
-std::string lastRead;
+QueueHandle_t latestRead;  // holds one
 String password;
 uint32_t lastTold = 0;
 
@@ -52,6 +52,14 @@ void loadPassword() {
   store.end();
 }
 
+void run(void *) {
+  while (true) {
+    server.handleClient();
+    if (millis() - lastTold >= 10000) tell();
+    delay(2);
+  }
+}
+
 }  // namespace
 
 void begin() {
@@ -70,15 +78,20 @@ void begin() {
     free(photo.jpeg);
   });
   server.on("/status", [] {
-    server.send(200, "text/plain", String(camera_reader::status().sharpness) + " " + lastRead.c_str());
+    char lastRead[15] = "";
+    xQueuePeek(latestRead, lastRead, 0);
+    server.send(200, "text/plain", String(camera_reader::status().sharpness) + " " + lastRead);
   });
   server.begin();
+  latestRead = xQueueCreate(1, 15);
+  // In a task of its own, so sending a picture to the phone never holds up the lights and sounds.
+  xTaskCreatePinnedToCore(run, "preview", 8 * 1024, nullptr, 1, nullptr, 0);
 }
 
 void update(const std::string &read) {
-  lastRead = read;
-  if (millis() - lastTold >= 10000) tell();
-  server.handleClient();
+  char gtin[15] = "";
+  strlcpy(gtin, read.c_str(), sizeof gtin);
+  xQueueOverwrite(latestRead, gtin);
 }
 
 }  // namespace preview

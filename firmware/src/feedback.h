@@ -15,7 +15,7 @@ enum class Base {
 
 enum class Event {
   CodeRead,    // green flash, one short beep
-  PhotoTaken,  // blue flash
+  PhotoTaken,  // blue flash. In the camera builds, a longer one with a double click
   Added,       // solid green for 2 seconds
   Repeat,      // white flash
   NeedsYou,    // amber, two low beeps
@@ -27,6 +27,12 @@ void begin();
 void setSound(bool on);
 void setBase(Base base);
 void show(Event event);
+#ifdef CAMERA_READER
+// While an item is seen: how many lights have turned blue, counting up to the photo.
+void setCountdown(int lights);
+// Blinks the lights, and ticks if asked, to say that a picture was just taken to search.
+void pictureTaken(bool tick);
+#endif
 void update();
 
 }  // namespace feedback

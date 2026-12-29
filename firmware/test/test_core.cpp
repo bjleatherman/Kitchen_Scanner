@@ -100,9 +100,11 @@ static void testPhoto() {
   Bench b;
   b.clear();
   b.hold(80, 1000);
+  CHECK(b.gate.photoProgress(b.now) > 0 && b.gate.photoProgress(b.now) < 100);
   CHECK(!b.gate.photoDue(b.now));
   b.hold(80, 1200);
   CHECK(b.gate.photoDue(b.now));
+  CHECK(b.gate.photoProgress(b.now) == -1);  // taken
   CHECK(!b.gate.photoDue(b.now));
   CHECK(b.read("A") == Read::Accepted);  // read late, after the photo
 

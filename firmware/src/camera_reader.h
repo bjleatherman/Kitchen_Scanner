@@ -18,7 +18,8 @@ struct Read {
 bool next(Read &read);
 
 struct Status {
-  uint32_t pictures = 0;  // since start
+  uint32_t taken = 0;     // since start. Goes up the moment a picture is taken.
+  uint32_t pictures = 0;  // since start. Goes up once it has been searched.
   uint32_t lastMs = 0;    // time spent on the last picture
   uint32_t unpackMs = 0;  // the part of that before searching
   uint32_t stripesMs = 0; // the part spent on UPC and EAN

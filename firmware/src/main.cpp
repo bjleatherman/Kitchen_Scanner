@@ -21,10 +21,26 @@
 // The distance sensor's driver needs more than the usual 8 KB.
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
+#ifdef CAMERA_READER
+constexpr uint32_t CAMERA_PHOTO_AFTER_MS = 6000;
+
+// Shows when to hold still: a blink as each picture is taken, and lights that fill up until the
+// photo that is sent when nothing reads.
+static void showProgress(const ScanGate &gate, uint64_t now, bool tick) {
+  static uint32_t taken = 0;
+  const uint32_t latest = camera_reader::status().taken;
+  if (latest != taken && gate.itemPresent()) feedback::pictureTaken(tick);
+  taken = latest;
+  const int progress = gate.photoProgress(now);
+  feedback::setCountdown(progress < 0 ? 0 : min(LIGHT_COUNT, progress * (LIGHT_COUNT + 1) / 100));
+}
+#endif
+
 #if defined(BENCH_SCANNER_ONLY) && defined(CAMERA_READER)
 
 // Prints every read and shows the camera's view on a phone. Never joins your Wi-Fi.
 static bool working = false, hasDistance = false;
+static ScanGate gate;  // only to time the photo that the real builds would take
 constexpr int CLOSE_MM = 250;  // the lights turn white, to light up the barcode
 
 void setup() {
@@ -52,6 +68,10 @@ void setup() {
     working = false;
   }
   hasDistance = distance::begin();
+  ScanGate::Config usual;
+  usual.presentMm = CLOSE_MM;
+  usual.photoAfterMs = CAMERA_PHOTO_AFTER_MS;
+  gate.configure(usual);
   preview::begin();
 }
 
@@ -61,11 +81,17 @@ void loop() {
   camera_reader::Read read;
   if (working && camera_reader::next(read)) {
     lastRead = read.gtin;
+    gate.onCode(millis(), lastRead);
     feedback::show(feedback::Event::CodeRead);
     Serial.printf("%8lu ms  READ %s (%s)\n", millis(), read.gtin, read.sure ? "square code" : "striped code");
   }
   static int mm = ScanGate::NOTHING;
-  if (hasDistance) distance::read(mm);
+  if (hasDistance && distance::read(mm)) gate.onDistance(millis(), mm);
+  gate.tick(millis());
+  if (working && gate.photoDue(millis())) {
+    feedback::show(feedback::Event::PhotoTaken);
+    Serial.println("PHOTO: nothing read in time. The real builds send a photo now, and keep trying to read.");
+  }
   if (millis() - lastReport >= 2000) {
     const camera_reader::Status s = camera_reader::status();
     if (working) {
@@ -87,9 +113,10 @@ void loop() {
     lastPictures = s.pictures;
     lastReport = millis();
   }
-  feedback::setBase(!working                                       ? feedback::Base::Broken
-                    : mm != ScanGate::NOTHING && mm <= CLOSE_MM ? feedback::Base::ItemSeen
-                                                                : feedback::Base::Ready);
+  feedback::setBase(!working             ? feedback::Base::Broken
+                    : gate.itemPresent() ? feedback::Base::ItemSeen
+                                         : feedback::Base::Ready);
+  showProgress(gate, millis(), true);
   feedback::update();
   preview::update(lastRead);
   delay(1);
@@ -126,7 +153,6 @@ static std::string photoOnlyScan;  // sent for the item now in view, if its barc
 #ifdef CAMERA_READER
 static CameraReads cameraReads;
 static bool hasDistance = false;
-constexpr uint32_t CAMERA_PHOTO_AFTER_MS = 6000;
 static const char *nameOf(Event event) {
   switch (event) {
     case Event::Added: return "added";
@@ -249,6 +275,9 @@ void loop() {
                     : gate.itemPresent()                  ? feedback::Base::ItemSeen
                     : WiFi.status() != WL_CONNECTED       ? feedback::Base::Connecting
                                                           : feedback::Base::Ready);
+#ifdef CAMERA_READER
+  showProgress(gate, nowMs(), false);
+#endif
   feedback::update();
   delay(1);
 }
