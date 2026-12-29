@@ -46,6 +46,7 @@ void play(std::initializer_list<Tone> list) {
 uint32_t baseColor() {
   switch (base) {
     case Base::Connecting: return rgb(10, 0, 14);
+    case Base::Setup: return millis() / 500 % 2 ? rgb(0, 20, 60) : 0;
     case Base::Ready: return rgb(6, 6, 6);
     case Base::ItemSeen: return rgb(0, 0, 60);
     case Base::Broken: return millis() / 500 % 2 ? rgb(60, 0, 0) : 0;

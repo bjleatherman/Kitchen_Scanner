@@ -1,9 +1,9 @@
 import type { Child, FC } from "hono/jsx";
 import type { KrogerProduct } from "./kroger";
 import type { Scan, ScanStatus } from "./scans";
-import type { DeviceSettings } from "./settings";
+import type { Scanner } from "./scanners";
 
-export const Page: FC<{ title: string; path: string; notice?: string; children?: Child }> = (p) => (
+export const Page: FC<{ title: string; path: string; notice?: string; signedOut?: boolean; children?: Child }> = (p) => (
   <html lang="en">
     <head>
       <meta charset="utf-8" />
@@ -12,13 +12,13 @@ export const Page: FC<{ title: string; path: string; notice?: string; children?:
       <link rel="stylesheet" href="/style.css" />
     </head>
     <body>
-      <nav>
+      {!p.signedOut && <nav>
         {[["/", "Scans"], ["/list", "List"], ["/items", "Items"], ["/settings", "Settings"]].map(
           ([href, label]) => (
             <a href={href} aria-current={p.path === href ? "page" : undefined}>{label}</a>
           ),
         )}
-      </nav>
+      </nav>}
       <main>
         <h1>{p.title}</h1>
         {p.notice && <p class="notice" role="status">{p.notice}</p>}
@@ -253,56 +253,147 @@ export const EditItem: FC<{ item: ItemRow; picker: PickerProps }> = ({ item, pic
   </>
 );
 
-export interface DeviceStatus {
-  last_seen: number;
-  firmware: string | null;
-  rssi: number | null;
-  queue_length: number | null;
-}
+const Online: FC<{ scanner: Scanner; when: (ms: number) => string }> = ({ scanner: s, when }) =>
+  !s.last_seen ? <small>Hasn't checked in yet</small> : (
+    <small>
+      {Date.now() - s.last_seen < 12 * 60_000 ? "Online" : "Offline"} · Last seen {when(s.last_seen)} · Firmware{" "}
+      {s.firmware ?? "?"} · Wi-Fi {s.rssi ?? "?"} dBm · {s.queue_length ?? 0} waiting to send
+    </small>
+  );
 
 export const Settings: FC<{
-  settings: DeviceSettings;
-  device: DeviceStatus | null;
+  scanners: Scanner[];
   kroger: "not_set_up" | "disconnected" | "reconnect" | "connected";
+  members: { id: string; email: string; name: string | null }[];
+  me: string;
   when: (ms: number) => string;
-}> = ({ settings, device, kroger, when }) => (
+}> = ({ scanners, kroger, members, me, when }) => (
   <>
     <section>
       <h2>Kroger</h2>
-      {kroger === "not_set_up" && <p>The Kroger app's ID and secret haven't been added yet. See docs/setup.md, step 4.</p>}
+      {kroger === "not_set_up" && <p>Kroger isn't available on this site yet.</p>}
       {kroger === "disconnected" && <p>Not connected, so nothing can go into your cart.</p>}
       {kroger === "reconnect" && <p class="notice">Kroger signed you out. Connect again to keep adding items.</p>}
-      {kroger === "connected" && <p>Connected. Scanned items go into your cart.</p>}
+      {kroger === "connected" && <p>Connected. Items your household scans go into this Kroger account's cart.</p>}
       {kroger === "connected"
         ? <Button action="/kroger/disconnect" label="Disconnect" quiet />
         : kroger !== "not_set_up" && <Button action="/kroger/connect" label="Connect Kroger" />}
     </section>
     <section>
-      <h2>Scanner</h2>
-      <p>
-        {!device
-          ? "The scanner has never checked in."
-          : `${Date.now() - device.last_seen < 3 * 60_000 ? "Online" : "Offline"}. Last seen ${when(device.last_seen)}.`}
-        {device && (
-          <small>
-            Firmware {device.firmware ?? "?"} · Wi-Fi {device.rssi ?? "?"} dBm · {device.queue_length ?? 0} waiting to send
-          </small>
-        )}
-      </p>
-      <form method="post" action="/settings" class="stack">
-        <label>Ignore the same item for (seconds)
-          <input type="number" name="cooldown_s" min="1" max="120" value={settings.cooldown_s} />
-        </label>
-        <label>Item counts as shown within (mm)
-          <input type="number" name="present_mm" min="40" max="400" value={settings.present_mm} />
-        </label>
-        <label>Take a photo if nothing reads after (milliseconds)
-          <input type="number" name="photo_after_ms" min="500" max="10000" step="100" value={settings.photo_after_ms} />
-        </label>
-        <label class="check"><input type="checkbox" name="sound" checked={settings.sound} /> Beep</label>
-        <button>Save</button>
-        <p class="hint">The scanner picks up changes within a minute.</p>
-      </form>
+      <h2>Scanners</h2>
+      {scanners.map((s) => (
+        <details>
+          <summary><strong>{s.name}</strong><Online scanner={s} when={when} /></summary>
+          <form method="post" action={`/scanners/${s.id}`} class="stack">
+            <label>Name<input name="name" value={s.name} maxlength={60} required /></label>
+            <label>Ignore the same item for (seconds)
+              <input type="number" name="cooldown_s" min="1" max="120" value={s.settings.cooldown_s} />
+            </label>
+            <label>Item counts as shown within (mm)
+              <input type="number" name="present_mm" min="40" max="400" value={s.settings.present_mm} />
+            </label>
+            <label>Take a photo if nothing reads after (milliseconds)
+              <input type="number" name="photo_after_ms" min="500" max="10000" step="100" value={s.settings.photo_after_ms} />
+            </label>
+            <label class="check"><input type="checkbox" name="sound" checked={s.settings.sound} /> Beep</label>
+            <button>Save</button>
+            <p class="hint">The scanner picks up changes within 5 minutes.</p>
+          </form>
+          <Button action={`/scanners/${s.id}/remove`} label="Remove this scanner" quiet />
+        </details>
+      ))}
+      <Button action="/scanners/new" label="Add a scanner" quiet={scanners.length > 0} />
     </section>
+    <section>
+      <h2>Household</h2>
+      <p>Everyone here shares the same scanners, lists and Kroger cart.</p>
+      <ul class="rows">
+        {members.map((m) => (
+          <li>
+            <div class="grow"><strong>{m.name ?? m.email}</strong>{m.name && <small>{m.email}</small>}</div>
+            {members.length > 1 && (
+              <Button action={`/household/${m.id}/remove`} label={m.id === me ? "Leave" : "Remove"} quiet />
+            )}
+          </li>
+        ))}
+      </ul>
+      <div class="after"><Button action="/household/invite" label="Invite someone" quiet /></div>
+    </section>
+    <section>
+      <h2>Your account</h2>
+      <div class="actions">
+        <Button action="/auth/logout" label="Sign out" quiet />
+        <a class="button quiet" href="/account/delete">Delete account</a>
+      </div>
+    </section>
+  </>
+);
+
+export const SignIn: FC<{ google: boolean; dev: boolean; failed: boolean; invited: boolean }> = (p) => (
+  <>
+    <p>
+      {p.invited
+        ? "Sign in to join the household you were invited to."
+        : "Scan what you throw away, and the replacement goes into your Kroger cart."}
+    </p>
+    {p.failed && <p class="notice" role="status">Google sign-in didn't finish. Please try again.</p>}
+    {p.google && <Button action="/auth/google" label="Continue with Google" />}
+    {p.google && <p class="hint">New here? This creates your account.</p>}
+    {p.dev && (
+      <form method="post" action="/auth/dev" class="inline">
+        <input type="email" name="email" placeholder="Any email, for testing" aria-label="Test email" required />
+        <button>Test sign-in</button>
+      </form>
+    )}
+    {!p.google && !p.dev && <p class="notice">Sign-in isn't set up yet. See docs/setup.md, step 3.</p>}
+  </>
+);
+
+export const PairingCode: FC<{ code: string; minutes: number }> = ({ code, minutes }) => (
+  <>
+    <p class="code">{code}</p>
+    <ol>
+      <li>Plug in the scanner. A new one starts with its lights blinking blue. If yours doesn't, hold its BOOT button for 3 seconds.</li>
+      <li>On your phone, join the Wi-Fi network called <strong>Kitchen Scanner</strong>. A setup page opens. If it doesn't, go to http://192.168.4.1</li>
+      <li>Choose your home Wi-Fi, then enter its password and the code above.</li>
+    </ol>
+    <p class="hint">The code works once, within {minutes} minutes.</p>
+    <a class="button" href="/settings">Done</a>
+  </>
+);
+
+export const InviteLink: FC<{ link: string }> = ({ link }) => (
+  <>
+    <p>Send this link to the person you want to add. It works once, within 7 days.</p>
+    <input readonly value={link} aria-label="Invite link" />
+    <p class="hint">Whoever opens it can see your scans and add to your Kroger cart, so send it only to them.</p>
+    <a class="button" href="/settings">Done</a>
+  </>
+);
+
+export const Join: FC<{ token: string; from: string; blocked: boolean }> = ({ token, from, blocked }) =>
+  blocked ? (
+    <p>
+      Your account already has its own scans, scanner, Kroger connection or members, and joining {from} would leave
+      those behind. To join, use a different Google account, or delete this one in <a href="/settings">Settings</a> first.
+    </p>
+  ) : (
+    <>
+      <p>{from} invited you to share their household's scanners, lists and Kroger cart.</p>
+      <Button action={`/join/${token}`} label="Join" />
+    </>
+  );
+
+export const DeleteAccount: FC<{ last: boolean }> = ({ last }) => (
+  <>
+    <p>
+      {last
+        ? "This deletes your account and everything in it: scans, photos, lists, scanners and the Kroger connection. It can't be undone."
+        : "This deletes your account. The household and its data stay with the other members. It can't be undone."}
+    </p>
+    <div class="actions">
+      <Button action="/account/delete" label="Delete my account" />
+      <a class="button quiet" href="/settings">Keep it</a>
+    </div>
   </>
 );

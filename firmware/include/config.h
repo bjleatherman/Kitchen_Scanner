@@ -9,13 +9,21 @@ constexpr int PIN_I2C_SDA = 5;       // D4
 constexpr int PIN_I2C_SCL = 6;       // D5
 constexpr int PIN_BUZZER = 43;       // D6
 constexpr int PIN_LIGHTS = 44;       // D7
+constexpr int PIN_BOOT_BUTTON = 0;   // on the board; hold it for setup mode
 // D2 is spare. D8 to D10 are shared with the microSD slot.
 
 constexpr int LIGHT_COUNT = 8;
 constexpr uint32_t SCANNER_BAUD = 9600;
 
-constexpr const char *FIRMWARE_VERSION = "0.1.0";
+constexpr const char *FIRMWARE_VERSION = "0.2.0";
+
+// The same for every scanner. Whose account it belongs to comes from pairing, so no build
+// holds a secret. Override it to test against your own computer; see docs/setup.md.
+#ifndef SITE_URL
+#define SITE_URL "https://grocery-scanner.app"
+#endif
 
 // Scans waiting for Wi-Fi are held in memory, photos included, and are lost if power is cut.
 constexpr int MAX_QUEUED_SCANS = 24;
-constexpr uint32_t CHECK_IN_EVERY_MS = 60 * 1000;
+constexpr uint32_t CHECK_IN_EVERY_MS = 5 * 60 * 1000;
+constexpr uint32_t HOLD_FOR_SETUP_MS = 3000;

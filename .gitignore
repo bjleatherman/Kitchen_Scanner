@@ -1,7 +1,6 @@
 # Secrets. This repository is public: never commit these.
 .dev.vars
 .env
-secrets.h
 
 node_modules/
 .wrangler/

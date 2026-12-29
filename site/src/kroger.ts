@@ -1,3 +1,4 @@
+import { decrypt, encrypt } from "./crypto";
 import type { Env } from "./env";
 
 // UNTESTED against the live service. Written from third-party copies of Kroger's docs.
@@ -133,35 +134,44 @@ export async function searchByName(env: Env, term: string): Promise<KrogerProduc
   return searchProducts(env, { "filter.term": words.join(" "), "filter.limit": "12" });
 }
 
-// ---- Shopper sign-in and cart ----
+// ---- Shopper sign-in and cart: one Kroger account per household ----
 
-export function authorizeUrl(env: Env, redirectUri: string, state: string): string {
+const redirectUri = (env: Env) => new URL("/kroger/callback", env.SITE_URL).href;
+
+export function authorizeUrl(env: Env, state: string): string {
   return `${API}/connect/oauth2/authorize?${new URLSearchParams({
     response_type: "code",
     client_id: env.KROGER_CLIENT_ID ?? "",
-    redirect_uri: redirectUri,
+    redirect_uri: redirectUri(env),
     scope: "cart.basic:write",
     state,
   })}`;
 }
 
-export async function finishSignIn(env: Env, code: string, redirectUri: string): Promise<void> {
+export async function finishSignIn(env: Env, household: string, code: string): Promise<void> {
   const t = await requestToken(env, {
     grant_type: "authorization_code",
     code,
-    redirect_uri: redirectUri,
+    redirect_uri: redirectUri(env),
   });
   if (!t.refresh_token) throw new Error("Kroger returned no refresh token");
   const now = Date.now();
   await env.DB.prepare(
     `INSERT OR REPLACE INTO kroger_auth
-       (id, access_token, refresh_token, expires_at, needs_reconnect, connected_at)
-     VALUES (1, ?, ?, ?, 0, ?)`,
+       (household_id, access_token, refresh_token, expires_at, needs_reconnect, connected_at)
+     VALUES (?, ?, ?, ?, 0, ?)`,
   )
-    .bind(t.access_token, t.refresh_token, now + t.expires_in * 1000, now)
+    .bind(
+      household,
+      await encrypt(env, household, t.access_token),
+      await encrypt(env, household, t.refresh_token),
+      now + t.expires_in * 1000,
+      now,
+    )
     .run();
 }
 
+/** The tokens in here are still encrypted. */
 interface AuthRow {
   access_token: string;
   refresh_token: string;
@@ -169,30 +179,29 @@ interface AuthRow {
   needs_reconnect: number;
 }
 
-const readAuth = (env: Env) =>
-  env.DB.prepare("SELECT * FROM kroger_auth WHERE id = 1").first<AuthRow>();
+const readAuth = (env: Env, household: string) =>
+  env.DB.prepare("SELECT * FROM kroger_auth WHERE household_id = ?").bind(household).first<AuthRow>();
 
 /** Returns a working token, or null if the shopper has to sign in again. */
-async function getCartToken(env: Env, rejected?: string): Promise<string | null> {
-  const auth = await readAuth(env);
+async function getCartToken(env: Env, household: string, rejected?: string): Promise<string | null> {
+  const auth = await readAuth(env, household);
   if (!auth || auth.needs_reconnect) return null;
-  if (auth.access_token !== rejected && auth.expires_at > Date.now() + 60_000) {
-    return auth.access_token;
-  }
+  const current = await decrypt(env, household, auth.access_token);
+  if (current !== rejected && auth.expires_at > Date.now() + 60_000) return current;
+
+  const oldRefresh = await decrypt(env, household, auth.refresh_token);
   try {
-    const t = await requestToken(env, {
-      grant_type: "refresh_token",
-      refresh_token: auth.refresh_token,
-    });
+    const t = await requestToken(env, { grant_type: "refresh_token", refresh_token: oldRefresh });
     // Kroger may hand out a new refresh token each time, so always keep the latest.
     await env.DB.prepare(
       `UPDATE kroger_auth SET access_token = ?, refresh_token = ?, expires_at = ?
-       WHERE id = 1 AND refresh_token = ?`,
+       WHERE household_id = ? AND refresh_token = ?`,
     )
       .bind(
-        t.access_token,
-        t.refresh_token ?? auth.refresh_token,
+        await encrypt(env, household, t.access_token),
+        await encrypt(env, household, t.refresh_token ?? oldRefresh),
         Date.now() + t.expires_in * 1000,
+        household,
         auth.refresh_token,
       )
       .run();
@@ -200,16 +209,28 @@ async function getCartToken(env: Env, rejected?: string): Promise<string | null>
   } catch (e) {
     if (!(e instanceof TokenRefused)) throw e;
     // Another request may have refreshed at the same moment and used up the old token.
-    const latest = await readAuth(env);
-    if (latest && latest.refresh_token !== auth.refresh_token) return latest.access_token;
+    const latest = await readAuth(env, household);
+    if (latest && latest.refresh_token !== auth.refresh_token) {
+      return decrypt(env, household, latest.access_token);
+    }
     await env.DB.prepare(
-      "UPDATE kroger_auth SET needs_reconnect = 1 WHERE id = 1 AND refresh_token = ?",
+      "UPDATE kroger_auth SET needs_reconnect = 1 WHERE household_id = ? AND refresh_token = ?",
     )
-      .bind(auth.refresh_token)
+      .bind(household, auth.refresh_token)
       .run();
     return null;
   }
 }
+
+export async function krogerStatus(env: Env, household: string) {
+  if (!krogerConfigured(env)) return "not_set_up" as const;
+  const auth = await readAuth(env, household);
+  if (!auth) return "disconnected" as const;
+  return auth.needs_reconnect ? ("reconnect" as const) : ("connected" as const);
+}
+
+export const disconnect = (env: Env, household: string) =>
+  env.DB.prepare("DELETE FROM kroger_auth WHERE household_id = ?").bind(household).run();
 
 export type CartResult =
   | { status: "added" }
@@ -217,17 +238,23 @@ export type CartResult =
   /** No clear answer, so the item may be in the cart. Never retry this automatically. */
   | { status: "check_cart"; detail: string };
 
-export async function addToCart(env: Env, productId: string, quantity: number): Promise<CartResult> {
+export async function addToCart(
+  env: Env,
+  household: string,
+  productId: string,
+  quantity: number,
+): Promise<CartResult> {
   if (!krogerConfigured(env)) return { status: "failed", detail: "Kroger is not set up yet" };
 
   let rejected: string | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     let token: string | null;
     try {
-      token = await getCartToken(env, rejected);
+      token = await getCartToken(env, household, rejected);
     } catch (e) {
       // Nothing was sent to the cart yet, so this is a definite failure.
-      return { status: "failed", detail: e instanceof Error ? e.message : "Kroger sign-in failed" };
+      if (!(e instanceof KrogerUnavailable)) console.error("Kroger token problem", e);
+      return { status: "failed", detail: e instanceof KrogerUnavailable ? e.message : "Kroger sign-in failed" };
     }
     if (!token) return { status: "failed", detail: "Connect Kroger on the Settings page" };
 

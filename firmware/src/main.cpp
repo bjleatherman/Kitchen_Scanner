@@ -7,8 +7,10 @@
 #include "config.h"
 #include "distance.h"
 #include "feedback.h"
+#include "saved.h"
 #include "scan_gate.h"
 #include "scanner.h"
+#include "setup_portal.h"
 #include "uploader.h"
 
 #ifdef BENCH_SCANNER_ONLY
@@ -58,9 +60,29 @@ static void onCode(const std::string &raw) {
   }
 }
 
+static void watchBootButton() {
+  static uint32_t pressedAt = 0;
+  if (digitalRead(PIN_BOOT_BUTTON) == HIGH) {
+    pressedAt = 0;
+  } else if (!pressedAt) {
+    pressedAt = millis() | 1;
+  } else if (millis() - pressedAt > HOLD_FOR_SETUP_MS) {
+    saved::restartIntoSetup("");
+  }
+}
+
 void setup() {
   Serial.begin(115200);
+  pinMode(PIN_BOOT_BUTTON, INPUT_PULLUP);
   feedback::begin();
+
+  std::string problem;
+  const bool asked = saved::takeSetupRequest(problem);
+  const saved::Config config = saved::load();
+  if (asked || config.ssid.empty() || (config.token.empty() && config.pairingCode.empty())) {
+    setup_portal::run(problem);
+  }
+
   scanner::begin();
   sensorWorking = distance::begin();
   if (!sensorWorking) log_e("Distance sensor not found, so no scans will be accepted. Check its wiring.");
@@ -69,6 +91,8 @@ void setup() {
 }
 
 void loop() {
+  watchBootButton();
+
   int mm;
   if (sensorWorking && distance::read(mm)) gate.onDistance(nowMs(), mm);
   gate.tick(nowMs());
@@ -93,10 +117,10 @@ void loop() {
   Event event;
   if (uploader::nextResult(event)) feedback::show(event);
 
-  feedback::setBase(!sensorWorking                    ? feedback::Base::Broken
-                    : gate.itemPresent()              ? feedback::Base::ItemSeen
-                    : WiFi.status() != WL_CONNECTED   ? feedback::Base::Connecting
-                                                      : feedback::Base::Ready);
+  feedback::setBase(!sensorWorking || uploader::refused() ? feedback::Base::Broken
+                    : gate.itemPresent()                  ? feedback::Base::ItemSeen
+                    : WiFi.status() != WL_CONNECTED       ? feedback::Base::Connecting
+                                                          : feedback::Base::Ready);
   feedback::update();
   delay(1);
 }

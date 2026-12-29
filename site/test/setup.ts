@@ -7,7 +7,7 @@ const e = env as unknown as { DB: D1Database; TEST_MIGRATIONS: D1Migration[] };
 beforeEach(async () => {
   await applyD1Migrations(e.DB, e.TEST_MIGRATIONS);
   await e.DB.batch(
-    ["scan_photos", "scans", "store_products", "items", "kroger_auth", "settings", "device_status"].map((t) =>
+    ["scans", "store_products", "items", "catalog", "users", "households"].map((t) =>
       e.DB.prepare(`DELETE FROM ${t}`),
     ),
   );
