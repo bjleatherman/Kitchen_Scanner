@@ -29,7 +29,13 @@ It is slower and fussier than the module will be.
 These steps are for Windows PowerShell.
 
 1. In VS Code, install the **PlatformIO IDE** extension and wait for it to finish setting up. Then open a new PowerShell terminal in the repository folder.
-2. Plug in the board over USB and run:
+2. The board's toolkit needs PlatformIO 6.2.0 or newer, and the extension may install an older one. Upgrade it:
+
+   ```powershell
+   & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m pip install platformio==6.2.0
+   ```
+
+3. Plug in the board over USB and run:
 
    ```powershell
    cd firmware

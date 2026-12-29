@@ -61,7 +61,7 @@ The first scan after this adds a real item to your real cart.
 
 ## 5. A scanner
 
-Install [PlatformIO](https://platformio.org/install), then plug the board in over USB.
+Install [PlatformIO](https://platformio.org/install) 6.2.0 or newer, then plug the board in over USB.
 
 **When only the barcode scanner has arrived**, use the bench build. It prints every read with its timing and never uses Wi-Fi. Measure the voltage on the scanner's TX pin before wiring it. It must be 3.3 V.
 
