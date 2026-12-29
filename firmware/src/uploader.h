@@ -15,12 +15,21 @@ void begin();
 // Returns the new scan's ID, or an empty string if the queue is full.
 std::string submit(const std::string &code, camera::Photo photo, const std::string &replaces);
 
-// What happened to a scan, for the lights. Returns false when there is nothing new.
-bool nextResult(feedback::Event &event);
+// Sends a photo for a scan that was already submitted. Takes ownership of the photo.
+void sendPhoto(const std::string &scanId, camera::Photo photo);
+
+struct Result {
+  feedback::Event event;
+  char scanId[33];
+  bool wantsPhoto;  // nobody knows this item, and it was scanned just now, so ask to see its front
+};
+// What happened to a scan. Returns false when there is nothing new.
+bool nextResult(Result &result);
 
 struct Settings {
   ScanGate::Config gate;
   bool sound = true;
+  uint32_t turnMs = 5000;  // see photo_countdown.h
 };
 // True when the site no longer accepts this scanner, for example because it was removed.
 bool refused();

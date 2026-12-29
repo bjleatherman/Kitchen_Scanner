@@ -15,6 +15,8 @@ The pretend scanner pairs with a real pairing code and uses the same [messages](
 - Scans sent late because Wi-Fi was down, and the same scan sent twice
 - Kroger trouble: search down, no clear answer, item refused, signed out
 
+**Compare photo readers**, at the top of the Simulate page, gives one photo to several AI models and shows what each one read, how long it took and what it cost. See [photo-reading.md](photo-reading.md).
+
 It doesn't imitate the camera, the distance sensor, or the board's own cooldown. The site's backup check still ignores a repeat within about 8 seconds.
 
 ## Run it on your computer

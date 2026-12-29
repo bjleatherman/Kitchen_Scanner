@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Env } from "./env";
-import { fillInName, getScan, receiveScan, type ScanStatus } from "./scans";
+import { queueReading, readPhoto } from "./photo-reader";
+import { fillInName, getScan, receiveScan, wantsPhoto, type ScanStatus } from "./scans";
 import { findByToken, pair, type Scanner } from "./scanners";
 
 // What the board and the site say to each other. Documented in docs/device-api.md.
@@ -19,6 +20,8 @@ const RESULT: Record<Exclude<ScanStatus, "processing">, DeviceResult> = {
 };
 
 const MAX_PHOTO = 1_000_000;
+/** How long the scanner waits to hear whether another database knows the barcode. */
+const NAME_WAIT_MS = 2000;
 const SCAN_ID = /^[0-9a-f]{32}$/;
 
 export const deviceApi = new Hono<{ Bindings: Env; Variables: { scanner: Scanner } }>();
@@ -65,13 +68,15 @@ deviceApi.post("/scans", async (c) => {
     return c.json({ error: "still working on it" }, 503);
   }
   if (scan.status === "needs_you" && scan.gtin) {
-    c.executionCtx.waitUntil(fillInName(c.env, scan.gtin));
+    const named = fillInName(c.env, scan.gtin).catch((e) => console.error("name lookup failed", e));
+    c.executionCtx.waitUntil(named);
+    await Promise.race([named, new Promise((done) => setTimeout(done, NAME_WAIT_MS))]);
   }
   return c.json({
     scan_id: scan.id,
     result: RESULT[scan.status],
     name: scan.product_name,
-    want_photo: scan.status === "needs_you",
+    want_photo: await wantsPhoto(c.env, scan),
   });
 });
 
@@ -92,6 +97,9 @@ deviceApi.put("/scans/:id/photo", async (c) => {
   )
     .bind(scan.household_id, scan.id, jpeg, Date.now())
     .run();
+  if (await queueReading(c.env, scan.household_id, scan.id)) {
+    c.executionCtx.waitUntil(readPhoto(c.env, scan.household_id, scan.id));
+  }
   return c.body(null, 204);
 });
 

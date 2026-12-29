@@ -10,12 +10,17 @@ constexpr int PIN_I2C_SCL = 6;       // D5
 constexpr int PIN_BUZZER = 43;       // D6
 constexpr int PIN_LIGHTS = 44;       // D7
 constexpr int PIN_BOOT_BUTTON = 0;   // on the board; hold it for setup mode
+constexpr int PIN_BOARD_LED = 21;    // on the board, lit when low; used by the camera build
 // D2 is spare. D8 to D10 are shared with the microSD slot.
 
 constexpr int LIGHT_COUNT = 8;
+// True for an RGBW stick, false for a plain RGB one. Wrong either way, the colors come out mixed;
+// an RGBW stick set as RGB also leaves the last two lights dark.
+constexpr bool LIGHTS_HAVE_WHITE = true;
+constexpr uint32_t IDLE_LIGHTS_MS = 45 * 1000;  // then they go off, until something is held up
 constexpr uint32_t SCANNER_BAUD = 9600;
 
-constexpr const char *FIRMWARE_VERSION = "0.2.0";
+constexpr const char *FIRMWARE_VERSION = "0.3.0";
 
 // The same for every scanner. Whose account it belongs to comes from pairing, so no build
 // holds a secret. Override it to test against your own computer; see docs/setup.md.

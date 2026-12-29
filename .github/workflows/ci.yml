@@ -34,3 +34,5 @@ jobs:
       - run: pip install platformio==6.2.0
       - run: pio run
       - run: pio run -e bench
+      - run: pio run -e camera -e camera-bench
+      - run: make -j4 test-decode

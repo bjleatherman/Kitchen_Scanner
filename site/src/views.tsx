@@ -1,5 +1,6 @@
 import type { Child, FC } from "hono/jsx";
 import type { KrogerProduct } from "./kroger";
+import { fullName, sawProduct, type Reading } from "./photo-reader";
 import type { Scan, ScanStatus } from "./scans";
 import type { Scanner } from "./scanners";
 import { Button, Confirm, Icon, Thumb, Zoom, type IconName } from "./ui";
@@ -28,16 +29,35 @@ const STATUS: Record<ScanStatus, { label: string; icon: IconName; tone: string }
   dismissed: { label: "Dismissed", icon: "cross", tone: "dim" },
 };
 
-export type ScanRow = Scan & { item_name: string | null; image_url: string | null; has_photo: number };
+export type ScanRow = Scan & {
+  item_name: string | null;
+  /** The household's own details, as JSON. */
+  details: string | null;
+  image_url: string | null;
+  /** The scan that holds the photo, which can be an earlier one of the same barcode. */
+  photo_id: string | null;
+  reading_state: "waiting" | "done" | "failed" | null;
+  reading: string | null;
+};
+
+const readingOf = (s: ScanRow) => (s.reading ? (JSON.parse(s.reading) as Reading) : null);
 
 const knownName = (s: ScanRow) => s.product_name ?? s.item_name;
 const nameOf = (s: ScanRow) => knownName(s) ?? (s.gtin ? `Barcode ${s.gtin}` : "Unknown item");
-const pictureOf = (s: ScanRow) => (s.has_photo ? `/scans/${s.id}/photo` : s.image_url);
+const pictureOf = (s: ScanRow) => (s.photo_id ? `/scans/${s.photo_id}/photo` : s.image_url);
 
 const Status: FC<{ status: ScanStatus }> = ({ status }) => {
   const { label, icon, tone } = STATUS[status];
   return <span class={`status ${tone}`}><Icon name={icon} />{label}</span>;
 };
+
+/** What the photo of a scan seems to show, for the first page. */
+function guess(s: ScanRow): string | null {
+  if (s.status !== "needs_you" || knownName(s)) return null;
+  const reading = readingOf(s);
+  if (reading && sawProduct(reading)) return `Looks like ${fullName(reading)}`;
+  return s.reading_state === "waiting" ? "Reading the photo…" : null;
+}
 
 /** One scan that waits for a person, with the likeliest answer as the big button. */
 const Waiting: FC<{ scan: ScanRow; clock: Clock }> = ({ scan: s, clock }) => (
@@ -46,7 +66,7 @@ const Waiting: FC<{ scan: ScanRow; clock: Clock }> = ({ scan: s, clock }) => (
       <Thumb src={pictureOf(s)} name={knownName(s)} />
       <div class="grow">
         <Status status={s.status} />
-        <strong>{nameOf(s)}</strong>
+        <strong>{guess(s) ?? nameOf(s)}</strong>
         <small>{clock.day(s.scanned_at)}, {clock.time(s.scanned_at)}{s.detail ? ` · ${s.detail}` : ""}</small>
       </div>
     </div>
@@ -228,15 +248,54 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
   </section>
 );
 
-export const Identify: FC<{ scan: ScanRow; waiting: number; picker: PickerProps }> = ({ scan, waiting, picker }) => {
+const FIELDS: [name: Exclude<keyof Reading, "unsure">, label: string, hint?: string][] = [
+  ["brand", "Brand"],
+  ["product", "Product"],
+  ["variety", "Flavor or kind"],
+  ["size", "Size", "Check this against the package."],
+  ["pack_count", "How many in the pack"],
+  ["category", "Type"],
+  ["other", "Also on the package"],
+];
+
+/** Everything the photo says, for a person to correct and confirm. */
+const Details: FC<{ scan: ScanRow; reading: Reading | null; fromPhoto: boolean }> = ({ scan, reading, fromPhoto }) => (
+  <section>
+    <h2>{fromPhoto ? "What the photo says" : "What is it?"}</h2>
+    <form method="post" action={`/scans/${scan.id}/details`} class="card stack">
+      {fromPhoto && <small>Read by AI, so it can be wrong. Fix anything that isn't right.</small>}
+      {fromPhoto && reading?.unsure && <p class="unsure"><Icon name="question" />{reading.unsure}</p>}
+      <div class="fields">
+        {FIELDS.map(([name, label, hint]) => (
+          <label class={["brand", "product", "other"].includes(name) ? "whole" : undefined}>
+            {label}
+            <input name={name} value={reading?.[name] ?? ""} maxlength={300} inputmode={name === "pack_count" ? "numeric" : undefined} required={name === "product"} />
+            {hint && fromPhoto && <small>{hint}</small>}
+          </label>
+        ))}
+      </div>
+      <div class="actions">
+        <button name="then" value="list">Put on my list</button>
+        <button name="then" value="kroger" class="quiet">Find it at Kroger</button>
+      </div>
+      <small>{scan.gtin ? "This is remembered for the next time you scan it." : "There was no barcode, so this can't be remembered for next time."}</small>
+    </form>
+  </section>
+);
+
+export const Identify: FC<{ scan: ScanRow; waiting: number; canRead: boolean; picker: PickerProps }> = ({ scan, waiting, canRead, picker }) => {
   const picture = pictureOf(scan);
+  const saved = scan.details ? (JSON.parse(scan.details) as Reading) : null;
+  const read = readingOf(scan);
+  const seen = read && sawProduct(read) ? read : null;
+  const reading = scan.reading_state === "waiting";
   return (
     <div class="split">
       <div>
         <div class="card seen">
           {picture && (
             <Zoom src={picture} name={knownName(scan)}>
-              <img class="photo" src={picture} alt={scan.has_photo ? "Photo from your scanner" : ""} />
+              <img class="photo" src={picture} alt={scan.photo_id ? "Photo from your scanner" : ""} />
             </Zoom>
           )}
           <div>
@@ -247,19 +306,29 @@ export const Identify: FC<{ scan: ScanRow; waiting: number; picker: PickerProps 
             {scan.detail && scan.gtin && <small>{scan.detail}</small>}
             {waiting > 1 && <p>Scanned {waiting} times. Picking a product adds {waiting}.</p>}
           </div>
+          {reading && <p class="waiting" data-reading><span class="spinner" />Reading the photo. This takes a few seconds.</p>}
+          {!reading && !seen && scan.reading_state && <p>The photo couldn't be read, so type in what you see.</p>}
+          {!reading && scan.photo_id && canRead && (
+            <Button action={`/scans/${scan.photo_id}/read`} label={scan.reading_state ? "Read the photo again" : "Read the photo"} kind="plain" />
+          )}
         </div>
       </div>
       <div>
+        {scan.photo_id || saved ? (
+          <Details scan={scan} reading={saved ?? seen} fromPhoto={!saved && seen !== null} />
+        ) : null}
         <Picker {...picker} title="Find it at Kroger" />
-        <section>
-          <h2>Not from Kroger?</h2>
-          <form method="post" action={`/scans/${scan.id}/list`} class="inline">
-            <input type="hidden" name="flow" value="next" />
-            <input name="name" value={scan.item_name ?? ""} placeholder="Name of the item" aria-label="Name for your list" required />
-            <button class="quiet">Put on my list</button>
-          </form>
-          {scan.gtin && <p class="hint">Next time it goes straight onto your list.</p>}
-        </section>
+        {!scan.photo_id && !saved && (
+          <section>
+            <h2>Not from Kroger?</h2>
+            <form method="post" action={`/scans/${scan.id}/list`} class="inline">
+              <input type="hidden" name="flow" value="next" />
+              <input name="name" value={scan.item_name ?? ""} placeholder="Name of the item" aria-label="Name for your list" required />
+              <button class="quiet">Put on my list</button>
+            </form>
+            {scan.gtin && <p class="hint">Next time it goes straight onto your list.</p>}
+          </section>
+        )}
         <Button action={`/scans/${scan.id}/dismiss`} label="Don't buy this one" kind="plain" fields={{ flow: "next" }} />
       </div>
     </div>
@@ -523,6 +592,11 @@ export const EditScanner: FC<{ scanner: Scanner; clock: Clock }> = ({ scanner: s
       <label>
         Take a photo if nothing reads after
         <Steps name="photo_after_ms" value={s.settings.photo_after_ms} steps={[1000, 2000, 3000, 5000]} show={(n) => seconds(n / 1000)} />
+      </label>
+      <label>
+        Time to turn an unknown item around
+        <Steps name="turn_ms" value={s.settings.turn_ms} steps={[3000, 4000, 5000, 7000, 10000]} show={(n) => seconds(n / 1000)} />
+        <small>The lights count down, then it takes a photo of the front.</small>
       </label>
       <label class="switch">Beep<input type="checkbox" name="sound" checked={s.settings.sound} /></label>
       <button>Save</button>

@@ -15,3 +15,6 @@ KROGER_CLIENT_SECRET=
 # Only needed to try real Google sign-in locally.
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
+
+# Optional: lets Claude read product photos. See docs/photo-reading.md.
+ANTHROPIC_API_KEY=

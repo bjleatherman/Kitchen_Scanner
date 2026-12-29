@@ -61,7 +61,7 @@ The first scan after this adds a real item to your real cart.
 
 ## 5. A scanner
 
-Install [PlatformIO](https://platformio.org/install), then plug the board in over USB.
+Install [PlatformIO](https://platformio.org/install) 6.2.0 or newer, then plug the board in over USB.
 
 **When only the barcode scanner has arrived**, use the bench build. It prints every read with its timing and never uses Wi-Fi. Measure the voltage on the scanner's TX pin before wiring it. It must be 3.3 V.
 
@@ -69,6 +69,8 @@ Install [PlatformIO](https://platformio.org/install), then plug the board in ove
 cd firmware
 pio run -e bench -t upload && pio device monitor
 ```
+
+**With no scanner module yet**, the board can read barcodes with its own camera. See [Read barcodes with the camera](camera-reader.md).
 
 **When everything is wired up:**
 
@@ -92,7 +94,7 @@ SITE_URL=http://192.168.1.20:8787 pio run -e local -t upload
 | Part and pin | XIAO pin |
 | --- | --- |
 | Scanner TX, RX | D1, D3 |
-| Distance sensor SDA, SCL, GPIO | D4, D5, D0 |
+| Distance sensor (VL53L4CX) SDA, SCL, GPIO | D4, D5, D0 |
 | Buzzer | D6 |
 | Light strip data | D7 |
 
@@ -102,7 +104,7 @@ Pins are set in `firmware/include/config.h`.
 
 GitHub Actions runs the site tests and firmware builds on every pull request. When a change reaches `main`, Cloudflare's Workers Builds tests the site again and deploys it. It doesn't wait for GitHub Actions, so the build command below is what stops a broken site from going live.
 
-In the Cloudflare dashboard, open **Workers & Pages**, `kitchen-scanner`, **Settings**, **Builds**, and connect this repository:
+In the Cloudflare dashboard, open **Workers & Pages**, `kitchen-scanner`, **Settings**, **Builds**, and connect this repository. If the page says the project is disconnected from your Git account, choose **Manage** and give Cloudflare's GitHub app access to the repository. Until then, merges don't deploy.
 
 | Setting | Value |
 | --- | --- |

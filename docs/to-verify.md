@@ -1,6 +1,6 @@
 # Things to verify
 
-None of this could be tested while writing the scaffold.
+None of the unchecked items have been tested yet.
 
 ## Kroger
 
@@ -8,13 +8,14 @@ The code follows third-party copies of Kroger's documentation.
 
 - [ ] The ID rule: barcode without its check digit, padded to 13. Look up about 20 real packages (`krogerId` in `site/src/barcode.ts`).
 - [ ] One add appears in the cart, as pickup (`addToCart` in `site/src/kroger.ts`).
-- [ ] The Connect button gets through Kroger's sign-in. If the browser blocks the redirect, add the blocked address to `formAction` in `site/src/index.tsx`.
+- [x] The Connect button gets through Kroger's sign-in. If the browser blocks the redirect, add the blocked address to `formAction` in `site/src/index.tsx`.
 - [ ] The sign-in still works after 30 minutes, and after a few weeks.
 - [ ] Kroger's terms allow saving product names and sizes.
 
 ## Google sign-in
 
-- [ ] Signing in works on the live site, and with a second Google account that isn't yours.
+- [x] Signing in works on the live site.
+- [ ] Signing in works with a second Google account that isn't yours.
 
 ## Backup databases
 
@@ -30,6 +31,25 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] Photos are sharp at that distance.
 - [ ] Setup mode: the page opens by itself on iPhone and Android, and pairing works.
 - [ ] Light colors and beep tones suit the kitchen.
+
+## Reading barcodes with the camera (temporary)
+
+The `camera` builds pass on drawn pictures and in an emulator, never on a real board.
+
+- [ ] The lens is sharp enough at some distance for a normal UPC. If not, see [the focus notes](camera-reader.md#if-nothing-reads).
+- [ ] How long a picture takes to search (`camera-bench` prints it).
+- [ ] The preview page works on a phone.
+- [ ] No wrong reads over about 50 packages. Striped codes need two pictures that agree.
+
+## Photos of unknown items
+
+Tested with pretend AI answers and simulated distance readings, never with a real model or on a real board.
+
+- [ ] Gemma 4 on Cloudflare accepts the photo and answers in the asked format. Try it on the test site: **Simulate**, **Compare photo readers**.
+- [ ] Which model reads real packages best, above all the size and flavor.
+- [ ] The scanner's photos are sharp and bright enough for small print.
+- [ ] 5 seconds is enough to turn a package around, and "held still" doesn't fire too early.
+- [ ] A scanner-module build has room in memory for its larger photos (1600 x 1200).
 
 ## Known gaps
 
