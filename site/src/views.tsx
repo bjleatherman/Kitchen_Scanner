@@ -2,111 +2,188 @@ import type { Child, FC } from "hono/jsx";
 import type { KrogerProduct } from "./kroger";
 import type { Scan, ScanStatus } from "./scans";
 import type { Scanner } from "./scanners";
+import { Button, Confirm, Icon, Thumb, type IconName } from "./ui";
 
-export const Page: FC<{ title: string; path: string; notice?: string; signedOut?: boolean; children?: Child }> = (p) => (
-  <html lang="en">
-    <head>
-      <meta charset="utf-8" />
-      <meta name="viewport" content="width=device-width, initial-scale=1" />
-      <title>{p.title} · Kitchen Scanner</title>
-      <link rel="stylesheet" href="/style.css" />
-    </head>
-    <body>
-      {!p.signedOut && <nav>
-        {[["/", "Scans"], ["/list", "List"], ["/items", "Items"], ["/settings", "Settings"]].map(
-          ([href, label]) => (
-            <a href={href} aria-current={p.path === href ? "page" : undefined}>{label}</a>
-          ),
-        )}
-      </nav>}
-      <main>
-        <h1>{p.title}</h1>
-        {p.notice && <p class="notice" role="status">{p.notice}</p>}
-        {p.children}
-      </main>
-    </body>
-  </html>
-);
+/** Times in the visitor's own time zone. */
+export interface Clock {
+  /** 3:42 PM */
+  time: (ms: number) => string;
+  /** Today, Yesterday, or Mon, Dec 28 */
+  day: (ms: number) => string;
+}
 
-const Button: FC<{ action: string; label: string; quiet?: boolean }> = (p) => (
-  <form method="post" action={p.action}>
-    <button class={p.quiet ? "quiet" : undefined}>{p.label}</button>
-  </form>
-);
+export type KrogerState = "not_set_up" | "disconnected" | "reconnect" | "connected";
 
-const LABEL: Record<ScanStatus, string> = {
-  processing: "Working on it",
-  queued: "Will retry",
-  added: "Added to cart",
-  listed: "On your list",
-  repeat: "Repeat, ignored",
-  needs_you: "Needs you",
-  failed: "Not added",
-  check_cart: "Check your cart",
-  dismissed: "Dismissed",
+// ---- Scans, the first page ----
+
+const STATUS: Record<ScanStatus, { label: string; icon: IconName; tone: string }> = {
+  processing: { label: "Working on it", icon: "clock", tone: "wait" },
+  queued: { label: "Will retry by itself", icon: "clock", tone: "wait" },
+  added: { label: "Added to cart", icon: "check", tone: "good" },
+  listed: { label: "On your list", icon: "list", tone: "info" },
+  repeat: { label: "Repeat, ignored", icon: "repeat", tone: "dim" },
+  needs_you: { label: "What is this?", icon: "question", tone: "warn" },
+  failed: { label: "Not added", icon: "cross", tone: "bad" },
+  check_cart: { label: "Might be in your cart", icon: "question", tone: "warn" },
+  dismissed: { label: "Dismissed", icon: "cross", tone: "dim" },
 };
 
 export type ScanRow = Scan & { item_name: string | null; image_url: string | null; has_photo: number };
 
-const nameOf = (s: ScanRow) =>
-  s.product_name ?? s.item_name ?? (s.gtin ? `Barcode ${s.gtin}` : "Unknown item");
+const knownName = (s: ScanRow) => s.product_name ?? s.item_name;
+const nameOf = (s: ScanRow) => knownName(s) ?? (s.gtin ? `Barcode ${s.gtin}` : "Unknown item");
+const pictureOf = (s: ScanRow) => (s.has_photo ? `/scans/${s.id}/photo` : s.image_url);
 
-const Picture: FC<{ scan: ScanRow; large?: boolean }> = ({ scan, large }) => {
-  const src = scan.has_photo ? `/scans/${scan.id}/photo` : scan.image_url;
-  const cls = large ? "photo" : "thumb";
-  return src ? <img class={cls} src={src} alt="" loading="lazy" /> : large ? null : <span class="thumb" />;
+const Status: FC<{ status: ScanStatus }> = ({ status }) => {
+  const { label, icon, tone } = STATUS[status];
+  return <span class={`status ${tone}`}><Icon name={icon} />{label}</span>;
 };
 
-export const Scans: FC<{ attention: ScanRow[]; recent: ScanRow[]; when: (ms: number) => string }> = (p) => (
-  <>
-    {p.attention.length > 0 && (
-      <section>
-        <h2>Needs you ({p.attention.length})</h2>
-        <ul class="rows">
-          {p.attention.map((s) => (
-            <li>
-              <Picture scan={s} />
-              <div class="grow">
-                <strong>{nameOf(s)}</strong>
-                <small>{LABEL[s.status]} · {p.when(s.scanned_at)}{s.detail ? ` · ${s.detail}` : ""}</small>
-              </div>
-              <div class="actions">
-                {s.status === "needs_you" && <a class="button" href={`/scans/${s.id}`}>Identify</a>}
-                {s.status === "failed" && <Button action={`/scans/${s.id}/retry`} label="Try again" />}
-                {s.status === "check_cart" && (
-                  <>
-                    <Button action={`/scans/${s.id}/in-cart`} label="It's there" />
-                    <Button action={`/scans/${s.id}/retry`} label="Add it" quiet />
-                  </>
-                )}
-                <Button action={`/scans/${s.id}/dismiss`} label="Dismiss" quiet />
-              </div>
-            </li>
-          ))}
-        </ul>
-      </section>
-    )}
+/** One scan that waits for a person, with the likeliest answer as the big button. */
+const Waiting: FC<{ scan: ScanRow; clock: Clock }> = ({ scan: s, clock }) => (
+  <li class="card">
+    <div class="item">
+      <Thumb src={pictureOf(s)} name={knownName(s)} />
+      <div class="grow">
+        <Status status={s.status} />
+        <strong>{nameOf(s)}</strong>
+        <small>{clock.day(s.scanned_at)}, {clock.time(s.scanned_at)}{s.detail ? ` · ${s.detail}` : ""}</small>
+      </div>
+    </div>
+    <div class="actions">
+      {s.status === "needs_you" && <a class="button" href={`/scans/${s.id}`}>Identify</a>}
+      {s.status === "failed" && <Button action={`/scans/${s.id}/retry`} label="Try again" />}
+      {s.status === "check_cart" && (
+        <>
+          <Button action={`/scans/${s.id}/in-cart`} label="It's there" />
+          <Button action={`/scans/${s.id}/retry`} label="Add it" kind="quiet" />
+        </>
+      )}
+      <Button action={`/scans/${s.id}/dismiss`} label="Dismiss" kind="plain" hint={`Dismiss ${nameOf(s)}`} />
+    </div>
+  </li>
+);
+
+const Recent: FC<{ scans: ScanRow[]; clock: Clock }> = ({ scans, clock }) => {
+  const days = Map.groupBy(scans, (s) => clock.day(s.scanned_at));
+  return (
     <section>
-      <h2>Recent</h2>
-      {p.recent.length === 0 && <p>Nothing scanned yet.</p>}
-      <ul class="rows">
-        {p.recent.map((s) => (
-          <li class={s.status}>
-            <Picture scan={s} />
-            <div class="grow">
-              <strong>{nameOf(s)}</strong>
-              <small>{LABEL[s.status]} · {p.when(s.scanned_at)}{s.detail ? ` · ${s.detail}` : ""}</small>
-            </div>
-            {s.gtin && <a href={`/items/${s.gtin}`}>Edit</a>}
-          </li>
-        ))}
-      </ul>
+      <h2>Recent scans</h2>
+      {[...days].map(([day, rows]) => (
+        <>
+          <h3>{day}</h3>
+          <ul class="rows">
+            {rows.map((s) => {
+              const inside = (
+                <>
+                  <Thumb src={pictureOf(s)} name={knownName(s)} />
+                  <span class="grow">
+                    <strong>{nameOf(s)}</strong>
+                    <Status status={s.status} />
+                    {s.detail && <small>{s.detail}</small>}
+                  </span>
+                  <time>{clock.time(s.scanned_at)}</time>
+                </>
+              );
+              return (
+                <li class={s.status} data-id={s.id}>
+                  {s.gtin ? <a class="item" href={`/items/${s.gtin}`}>{inside}</a> : <div class="item">{inside}</div>}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ))}
       <p class="hint">
-        A wrong item has to be removed in Kroger's own app. Kroger doesn't let this site take things out of the cart.
+        Wrong item? Tap it to fix what gets bought next time. To take one out of your cart, use Kroger's app, because
+        Kroger doesn't let this site remove things.
       </p>
     </section>
+  );
+};
+
+const Step: FC<{ done: boolean; n: number; title: string; children?: Child }> = (p) => (
+  <li class={p.done ? "done" : undefined}>
+    <span class="mark">{p.done ? <Icon name="check" /> : p.n}</span>
+    <div class="grow"><strong>{p.title}</strong>{p.done ? <small>Done</small> : p.children}</div>
+  </li>
+);
+
+export interface HomeData {
+  attention: ScanRow[];
+  recent: ScanRow[];
+  scanners: Scanner[];
+  kroger: KrogerState;
+  /** How many were sent to the cart since the last order. */
+  inCart: number;
+}
+
+/** What the top of the first page says, which is the most useful thing right now. */
+export function headline(d: HomeData): string {
+  if (needsSetup(d)) return "Let's get you set up";
+  if (d.attention.length) return d.attention.length === 1 ? "1 scan needs you" : `${d.attention.length} scans need you`;
+  return "All caught up";
+}
+
+const needsSetup = (d: HomeData) =>
+  !d.scanners.length || d.kroger === "disconnected" || !(d.attention.length || d.recent.length);
+
+export const Summary: FC<HomeData> = (d) => {
+  if (needsSetup(d) && !d.inCart && !d.attention.length) return <>Three steps, and only once.</>;
+  const online = d.scanners.filter(isOnline).length;
+  return (
+    <ul class="chips">
+      <li><a href="/list"><Icon name="cart" />{d.inCart} sent to your cart</a></li>
+      {d.scanners.length > 0 && (
+        <li>
+          <a href="/settings">
+            <span class={online ? "dot on" : "dot"} />
+            {d.scanners.length === 1
+              ? online ? "Scanner online" : "Scanner offline"
+              : `${online} of ${d.scanners.length} scanners online`}
+          </a>
+        </li>
+      )}
+    </ul>
+  );
+};
+
+export const Scans: FC<HomeData & { clock: Clock }> = (d) => (
+  <>
+    {d.kroger === "reconnect" && (
+      <div class="notice">
+        <p><strong>Kroger signed you out.</strong> Scans can't go into your cart until you connect again.</p>
+        <Button action="/kroger/connect" label="Connect Kroger" />
+      </div>
+    )}
+    {needsSetup(d) && (
+      <ol class="steps">
+        {d.kroger !== "not_set_up" && (
+          <Step n={1} done={d.kroger !== "disconnected"} title="Connect Kroger">
+            <small>So that what you scan lands in your cart. You still review and order yourself.</small>
+            <Button action="/kroger/connect" label="Connect Kroger" />
+          </Step>
+        )}
+        <Step n={d.kroger === "not_set_up" ? 1 : 2} done={d.scanners.length > 0} title="Add your scanner">
+          <small>Get a code here, then type it into the scanner's setup page.</small>
+          <Button action="/scanners/new" label="Add a scanner" kind={d.kroger === "disconnected" ? "quiet" : undefined} />
+        </Step>
+        <Step n={d.kroger === "not_set_up" ? 2 : 3} done={d.recent.length + d.attention.length > 0} title="Scan something you've used up">
+          <small>Hold its barcode up to the scanner. It shows up here a moment later.</small>
+        </Step>
+      </ol>
+    )}
+    {d.attention.length > 0 && (
+      <section>
+        <h2>Needs you</h2>
+        <ul class="cards">{d.attention.map((s) => <Waiting scan={s} clock={d.clock} />)}</ul>
+      </section>
+    )}
+    {d.recent.length > 0 && <Recent scans={d.recent} clock={d.clock} />}
   </>
 );
+
+// ---- Working out what a scan is ----
 
 interface PickerProps {
   action: string;
@@ -116,285 +193,453 @@ interface PickerProps {
   button: string;
 }
 
-const Picker: FC<PickerProps> = (p) => (
-  <section>
-    <h2>Find it at Kroger</h2>
-    <form method="get" class="inline">
-      <input name="q" value={p.query} placeholder="Name of the item" aria-label="Name of the item" required />
-      <button>Search</button>
+const Picker: FC<PickerProps & { title: string }> = (p) => (
+  <section id="find">
+    <h2>{p.title}</h2>
+    <form method="get" action="#find" class="inline" role="search">
+      <input type="search" name="q" value={p.query} placeholder="Name of the item" aria-label="Name of the item" enterkeyhint="search" required />
+      <button class="quiet"><Icon name="search" />Search</button>
     </form>
     {p.error && <p class="notice" role="status">{p.error}</p>}
-    {p.query && !p.error && p.results.length === 0 && <p>Nothing found. Try fewer words.</p>}
-    <ul class="rows">
-      {p.results.map((r) => (
-        <li>
-          {r.imageUrl ? <img class="thumb" src={r.imageUrl} alt="" loading="lazy" /> : <span class="thumb" />}
-          <div class="grow">
-            <strong>{r.name}</strong>
-            <small>{[r.brand, r.size].filter(Boolean).join(" · ")}</small>
-          </div>
-          <form method="post" action={p.action}>
-            <input type="hidden" name="id" value={r.id} />
-            <input type="hidden" name="name" value={r.name} />
-            <input type="hidden" name="size" value={r.size ?? ""} />
-            <button>{p.button}</button>
-          </form>
-        </li>
-      ))}
-    </ul>
+    {p.query && !p.error && p.results.length === 0 && <p class="empty">Nothing found. Try fewer words.</p>}
+    {p.results.length > 0 && (
+      <ul class="rows">
+        {p.results.map((r) => (
+          <li>
+            <form method="post" action={p.action}>
+              <input type="hidden" name="flow" value="next" />
+              <input type="hidden" name="id" value={r.id} />
+              <input type="hidden" name="name" value={r.name} />
+              <input type="hidden" name="size" value={r.size ?? ""} />
+              <button class="item">
+                <Thumb src={r.imageUrl} name={r.name} />
+                <span class="grow">
+                  <strong>{r.name}</strong>
+                  <small>{[r.brand, r.size].filter(Boolean).join(" · ")}</small>
+                </span>
+                <span class="pick">{p.button}</span>
+              </button>
+            </form>
+          </li>
+        ))}
+      </ul>
+    )}
+    {p.results.length > 0 && <p class="hint">Check the size. That exact package is what gets bought.</p>}
   </section>
 );
 
-export const Identify: FC<{ scan: ScanRow; waiting: number; picker: PickerProps }> = ({ scan, waiting, picker }) => (
-  <>
-    <Picture scan={scan} large />
-    <p>
-      {scan.item_name && <><strong>{scan.item_name}</strong><br /></>}
-      {scan.gtin ? `Barcode ${scan.gtin}` : "No barcode, so this choice can't be remembered for next time."}
-      {waiting > 1 && <><br />Scanned {waiting} times. Picking a product adds {waiting}.</>}
-    </p>
-    <Picker {...picker} />
-    <section>
-      <h2>Not from Kroger?</h2>
-      <form method="post" action={`/scans/${scan.id}/list`} class="inline">
-        <input name="name" value={scan.item_name ?? ""} placeholder="Name of the item" aria-label="Name for your list" required />
-        <button>Put on my list</button>
-      </form>
-    </section>
-  </>
-);
+export const Identify: FC<{ scan: ScanRow; waiting: number; picker: PickerProps }> = ({ scan, waiting, picker }) => {
+  const picture = pictureOf(scan);
+  return (
+    <div class="split">
+      <div>
+        <div class="card seen">
+          {picture && <img class="photo" src={picture} alt={scan.has_photo ? "Photo from your scanner" : ""} />}
+          <div>
+            {scan.item_name && <strong>{scan.item_name}</strong>}
+            {scan.gtin
+              ? <small>Barcode {scan.gtin}</small>
+              : <small>No barcode, so this choice can't be remembered for next time.</small>}
+            {scan.detail && scan.gtin && <small>{scan.detail}</small>}
+            {waiting > 1 && <p>Scanned {waiting} times. Picking a product adds {waiting}.</p>}
+          </div>
+        </div>
+      </div>
+      <div>
+        <Picker {...picker} title="Find it at Kroger" />
+        <section>
+          <h2>Not from Kroger?</h2>
+          <form method="post" action={`/scans/${scan.id}/list`} class="inline">
+            <input type="hidden" name="flow" value="next" />
+            <input name="name" value={scan.item_name ?? ""} placeholder="Name of the item" aria-label="Name for your list" required />
+            <button class="quiet">Put on my list</button>
+          </form>
+          {scan.gtin && <p class="hint">Next time it goes straight onto your list.</p>}
+        </section>
+        <Button action={`/scans/${scan.id}/dismiss`} label="Don't buy this one" kind="plain" fields={{ flow: "next" }} />
+      </div>
+    </div>
+  );
+};
 
-export interface ListRow { id: string; name: string; count: number }
+// ---- Shopping list ----
+
+export interface ListRow { id: string; gtin: string | null; name: string; image_url: string | null; count: number }
 
 export const List: FC<{ sent: ListRow[]; elsewhere: ListRow[] }> = ({ sent, elsewhere }) => (
-  <>
+  <div class="columns">
     <section>
       <h2>Sent to your Kroger cart</h2>
-      {sent.length === 0 ? <p>Nothing sent since your last order.</p> : (
+      {sent.length === 0 ? <p class="empty">Nothing sent since your last order.</p> : (
         <>
           <ul class="rows">
-            {sent.map((r) => <li><span class="grow">{r.name}</span><span>× {r.count}</span></li>)}
+            {sent.map((r) => (
+              <li>
+                <div class="item">
+                  <Thumb src={r.image_url} name={r.name} />
+                  <span class="grow"><strong>{r.name}</strong></span>
+                  <span class="count">× {r.count}</span>
+                </div>
+              </li>
+            ))}
           </ul>
-          <p class="hint">This is what was sent, not what is in the cart now. Review and order in Kroger's app.</p>
           <div class="actions">
-            <a class="button" href="https://www.kroger.com/cart">Open Kroger cart</a>
-            <Button action="/list/bought" label="I ordered these" quiet />
+            <a class="button" href="https://www.kroger.com/cart"><Icon name="cart" />Open Kroger cart</a>
+            <Button action="/list/bought" label="I ordered these" kind="quiet" />
           </div>
+          <p class="hint">This is what was sent, not what is in the cart now. Review and order in Kroger's app.</p>
         </>
       )}
     </section>
     <section>
       <h2>Buy somewhere else</h2>
-      <ul class="rows">
-        {elsewhere.map((r) => (
-          <li><span class="grow">{r.name}</span><Button action={`/list/${r.id}/bought`} label="Got it" quiet /></li>
-        ))}
-      </ul>
       <form method="post" action="/list" class="inline">
-        <input name="name" placeholder="Add something" aria-label="Add something" required />
-        <button>Add</button>
+        <input name="name" placeholder="Add something" aria-label="Add something" autocomplete="off" enterkeyhint="done" maxlength={200} required />
+        <button><Icon name="plus" />Add</button>
       </form>
+      {elsewhere.length > 0 ? (
+        <ul class="rows">
+          {elsewhere.map((r) => (
+            <li>
+              <form method="post" action={`/list/${r.id}/bought`}>
+                <button class="item tick" title="Got it">
+                  <span class="circle"><Icon name="check" /></span>
+                  <span class="grow">{r.name}</span>
+                  {r.count > 1 && <span class="count">× {r.count}</span>}
+                </button>
+              </form>
+            </li>
+          ))}
+        </ul>
+      ) : <p class="empty">Nothing here. Add a note above, or set an item to go on your own list.</p>}
+      {elsewhere.length > 0 && <p class="hint">Tap something once you've got it.</p>}
     </section>
-  </>
+  </div>
 );
+
+// ---- Saved items ----
 
 export interface ItemRow {
   gtin: string;
   name: string | null;
-  size: string | null;
   source: string | null;
+  image_url: string | null;
   buy_mode: "kroger" | "list";
   product_name: string | null;
   product_size: string | null;
 }
 
-export const Items: FC<{ items: ItemRow[] }> = ({ items }) => (
-  <>
-    {items.length === 0 && <p>Items appear here after their first scan.</p>}
-    <ul class="rows">
-      {items.map((i) => (
-        <li>
-          <div class="grow">
-            <strong>{i.name ?? `Barcode ${i.gtin}`}</strong>
-            <small>
-              {i.buy_mode === "list" ? "Goes on your own list" : i.product_name ? `Buys ${i.product_name}` : "No Kroger product yet"}
-            </small>
-          </div>
-          <a href={`/items/${i.gtin}`}>Edit</a>
-        </li>
-      ))}
-    </ul>
-  </>
-);
-
-export const EditItem: FC<{ item: ItemRow; picker: PickerProps }> = ({ item, picker }) => (
-  <>
-    <form method="post" action={`/items/${item.gtin}`} class="stack">
-      <label>Name<input name="name" value={item.name ?? ""} required /></label>
-      <label>
-        When it runs out
-        <select name="buy_mode">
-          <option value="kroger" selected={item.buy_mode === "kroger"}>Add it to my Kroger cart</option>
-          <option value="list" selected={item.buy_mode === "list"}>Put it on my own list</option>
-        </select>
-      </label>
-      <button>Save</button>
-    </form>
-    <p>
-      Barcode {item.gtin}<br />
-      {item.product_name
-        ? `Buys ${[item.product_name, item.product_size].filter(Boolean).join(", ")}`
-        : "No Kroger product chosen yet"}
-      {item.source === "openfoodfacts" && (
-        <><br />Name from <a href="https://openfoodfacts.org">Open Food Facts</a>, under the Open Database License</>
+export const Items: FC<{ items: ItemRow[] }> = ({ items }) =>
+  items.length === 0 ? <p class="empty">Items appear here after their first scan.</p> : (
+    <>
+      {items.length > 7 && (
+        <input type="search" class="filter" data-filter="#items" placeholder="Find an item" aria-label="Find an item" hidden />
       )}
-    </p>
-    <Picker {...picker} />
-  </>
-);
-
-const Online: FC<{ scanner: Scanner; when: (ms: number) => string }> = ({ scanner: s, when }) =>
-  !s.last_seen ? <small>Hasn't checked in yet</small> : (
-    <small>
-      {Date.now() - s.last_seen < 12 * 60_000 ? "Online" : "Offline"} · Last seen {when(s.last_seen)} · Firmware{" "}
-      {s.firmware ?? "?"} · Wi-Fi {s.rssi ?? "?"} dBm · {s.queue_length ?? 0} waiting to send
-    </small>
-  );
-
-export const Settings: FC<{
-  scanners: Scanner[];
-  kroger: "not_set_up" | "disconnected" | "reconnect" | "connected";
-  members: { id: string; email: string; name: string | null }[];
-  me: string;
-  when: (ms: number) => string;
-}> = ({ scanners, kroger, members, me, when }) => (
-  <>
-    <section>
-      <h2>Kroger</h2>
-      {kroger === "not_set_up" && <p>Kroger isn't available on this site yet.</p>}
-      {kroger === "disconnected" && <p>Not connected, so nothing can go into your cart.</p>}
-      {kroger === "reconnect" && <p class="notice">Kroger signed you out. Connect again to keep adding items.</p>}
-      {kroger === "connected" && <p>Connected. Items your household scans go into this Kroger account's cart.</p>}
-      {kroger === "connected"
-        ? <Button action="/kroger/disconnect" label="Disconnect" quiet />
-        : kroger !== "not_set_up" && <Button action="/kroger/connect" label="Connect Kroger" />}
-    </section>
-    <section>
-      <h2>Scanners</h2>
-      {scanners.map((s) => (
-        <details>
-          <summary><strong>{s.name}</strong><Online scanner={s} when={when} /></summary>
-          <form method="post" action={`/scanners/${s.id}`} class="stack">
-            <label>Name<input name="name" value={s.name} maxlength={60} required /></label>
-            <label>Ignore the same item for (seconds)
-              <input type="number" name="cooldown_s" min="1" max="120" value={s.settings.cooldown_s} />
-            </label>
-            <label>Item counts as shown within (mm)
-              <input type="number" name="present_mm" min="40" max="400" value={s.settings.present_mm} />
-            </label>
-            <label>Take a photo if nothing reads after (milliseconds)
-              <input type="number" name="photo_after_ms" min="500" max="10000" step="100" value={s.settings.photo_after_ms} />
-            </label>
-            <label class="check"><input type="checkbox" name="sound" checked={s.settings.sound} /> Beep</label>
-            <button>Save</button>
-            <p class="hint">The scanner picks up changes within 5 minutes.</p>
-          </form>
-          <Button action={`/scanners/${s.id}/remove`} label="Remove this scanner" quiet />
-        </details>
-      ))}
-      <Button action="/scanners/new" label="Add a scanner" quiet={scanners.length > 0} />
-    </section>
-    <section>
-      <h2>Household</h2>
-      <p>Everyone here shares the same scanners, lists and Kroger cart.</p>
-      <ul class="rows">
-        {members.map((m) => (
+      <ul class="rows wide" id="items">
+        {items.map((i) => (
           <li>
-            <div class="grow"><strong>{m.name ?? m.email}</strong>{m.name && <small>{m.email}</small>}</div>
-            {members.length > 1 && (
-              <Button action={`/household/${m.id}/remove`} label={m.id === me ? "Leave" : "Remove"} quiet />
-            )}
+            <a class="item" href={`/items/${i.gtin}`}>
+              <Thumb src={i.image_url} name={i.name} />
+              <span class="grow">
+                <strong>{i.name ?? `Barcode ${i.gtin}`}</strong>
+                {i.buy_mode === "list" ? <small>Goes on your own list</small>
+                  : i.product_name
+                    ? <small>{[i.product_name === i.name ? "Buys this at Kroger" : `Buys ${i.product_name}`, i.product_size].filter(Boolean).join(", ")}</small>
+                    : <span class="status warn"><Icon name="question" />No Kroger product yet</span>}
+              </span>
+              <Icon name="next" />
+            </a>
           </li>
         ))}
       </ul>
-      <div class="after"><Button action="/household/invite" label="Invite someone" quiet /></div>
+      <p class="empty" data-none hidden>No item with that name.</p>
+    </>
+  );
+
+export const EditItem: FC<{ item: ItemRow; picker: PickerProps }> = ({ item, picker }) => (
+  <div class="split">
+    <form method="post" action={`/items/${item.gtin}`} class="card stack">
+      <label>Name<input name="name" value={item.name ?? ""} maxlength={200} required /></label>
+      <fieldset>
+        <legend>When it runs out</legend>
+        <label class="choice">
+          <input type="radio" name="buy_mode" value="kroger" checked={item.buy_mode === "kroger"} />
+          <Icon name="cart" />Add it to my Kroger cart
+        </label>
+        <label class="choice">
+          <input type="radio" name="buy_mode" value="list" checked={item.buy_mode === "list"} />
+          <Icon name="list" />Put it on my own list
+        </label>
+      </fieldset>
+      <button>Save</button>
+      <small>
+        Barcode {item.gtin}
+        {item.source === "openfoodfacts" && (
+          <><br />Name from <a href="https://openfoodfacts.org">Open Food Facts</a>, under the Open Database License</>
+        )}
+      </small>
+    </form>
+    <div>
+      {item.product_name && item.buy_mode === "kroger" && (
+        <section>
+          <h2>What gets bought</h2>
+          <div class="card item">
+            <Thumb src={item.image_url} name={item.product_name} />
+            <div class="grow">
+              <strong>{item.product_name}</strong>
+              {item.product_size && <small>{item.product_size}</small>}
+            </div>
+          </div>
+        </section>
+      )}
+      <Picker {...picker} title={item.buy_mode === "list" ? "Or buy it at Kroger" : item.product_name ? "Buy something else instead" : "Choose what to buy at Kroger"} />
+    </div>
+  </div>
+);
+
+// ---- Settings ----
+
+const isOnline = (s: Scanner) => s.last_seen !== null && Date.now() - s.last_seen < 12 * 60_000;
+
+const signal = (rssi: number) => (rssi >= -60 ? "strong" : rssi >= -72 ? "OK" : "weak");
+
+export const Settings: FC<{
+  scanners: Scanner[];
+  kroger: KrogerState;
+  members: { id: string; email: string; name: string | null }[];
+  me: string;
+  clock: Clock;
+}> = ({ scanners, kroger, members, me, clock }) => (
+  <div class="columns">
+    <section>
+      <h2>Kroger</h2>
+      <div class="card">
+        {kroger === "not_set_up" && <p>Kroger isn't available on this site yet.</p>}
+        {kroger === "disconnected" && (
+          <>
+            <p>Not connected, so nothing can go into your cart.</p>
+            <Button action="/kroger/connect" label="Connect Kroger" />
+          </>
+        )}
+        {kroger === "reconnect" && (
+          <>
+            <span class="status bad"><Icon name="cross" />Signed out</span>
+            <p>Kroger signed you out. Connect again to keep adding items.</p>
+            <Button action="/kroger/connect" label="Connect Kroger" />
+          </>
+        )}
+        {kroger === "connected" && (
+          <>
+            <span class="status good"><Icon name="check" />Connected</span>
+            <p>Items your household scans go into this Kroger account's cart.</p>
+            <Confirm label="Disconnect" question="Scans will stop going into your cart until you connect again." action="/kroger/disconnect" yes="Disconnect Kroger" />
+          </>
+        )}
+      </div>
+    </section>
+    <section>
+      <h2>Scanners</h2>
+      {scanners.length > 0 && (
+        <ul class="rows">
+          {scanners.map((s) => (
+            <li>
+              <a class="item" href={`/scanners/${s.id}`}>
+                <span class="thumb"><Icon name="scanner" /></span>
+                <span class="grow">
+                  <strong>{s.name}</strong>
+                  <small>
+                    <span class={isOnline(s) ? "dot on" : "dot"} />
+                    {isOnline(s) ? "Online" : s.last_seen ? `Offline since ${clock.day(s.last_seen)}, ${clock.time(s.last_seen)}` : "Hasn't checked in yet"}
+                  </small>
+                </span>
+                <Icon name="next" />
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Button action="/scanners/new" label="Add a scanner" icon="plus" kind={scanners.length > 0 ? "quiet" : undefined} />
+    </section>
+    <section>
+      <h2>Household</h2>
+      <ul class="rows">
+        {members.map((m) => (
+          <li>
+            <div class="item">
+              <Thumb src={null} name={m.name ?? m.email} />
+              <div class="grow">
+                <strong>{m.name ?? m.email}{m.id === me && " (you)"}</strong>
+                {m.name && <small>{m.email}</small>}
+              </div>
+            </div>
+            {members.length > 1 && (m.id === me
+              ? <Confirm label="Leave" question="You'll start over with an empty household. The scans, scanners and cart stay here." action={`/household/${m.id}/remove`} yes="Leave household" />
+              : <Confirm label="Remove" question={`${m.name ?? m.email} will no longer see your scans or add to your cart.`} action={`/household/${m.id}/remove`} yes="Remove" />)}
+          </li>
+        ))}
+      </ul>
+      <Button action="/household/invite" label="Invite someone" icon="plus" kind="quiet" />
+      <p class="hint">Everyone here shares the same scanners, lists and Kroger cart.</p>
     </section>
     <section>
       <h2>Your account</h2>
       <div class="actions">
-        <Button action="/auth/logout" label="Sign out" quiet />
-        <a class="button quiet" href="/account/delete">Delete account</a>
+        <Button action="/auth/logout" label="Sign out" kind="quiet" />
+        <a class="button plain" href="/account/delete">Delete account</a>
       </div>
     </section>
-  </>
+  </div>
 );
 
-export const SignIn: FC<{ google: boolean; dev: boolean; failed: boolean; refused: boolean; invited: boolean }> = (p) => (
-  <>
-    <p>
-      {p.invited
-        ? "Sign in to join the household you were invited to."
-        : "Scan what you throw away, and the replacement goes into your Kroger cart."}
-    </p>
-    {p.failed && <p class="notice" role="status">Google sign-in didn't finish. Please try again.</p>}
-    {p.refused && <p class="notice" role="status">This is a private site, and that Google account isn't on its list.</p>}
-    {p.google && <Button action="/auth/google" label="Continue with Google" />}
-    {p.google && <p class="hint">New here? This creates your account.</p>}
-    {p.dev && (
-      <form method="post" action="/auth/dev" class="inline">
-        <input type="email" name="email" placeholder="Any email, for testing" aria-label="Test email" required />
-        <button>Test sign-in</button>
-      </form>
-    )}
-    {!p.google && !p.dev && <p class="notice">Sign-in isn't set up yet. See docs/setup.md, step 3.</p>}
-  </>
+/** A few sensible steps, plus whatever is saved now if it isn't one of them. */
+const Steps: FC<{ name: string; value: number; steps: number[]; show: (n: number) => string }> = (p) => (
+  <select name={p.name}>
+    {[...new Set([...p.steps, p.value])].sort((a, b) => a - b).map((n) => (
+      <option value={n} selected={n === p.value}>{p.show(n)}</option>
+    ))}
+  </select>
 );
 
-export const PairingCode: FC<{ code: string; minutes: number }> = ({ code, minutes }) => (
-  <>
-    <p class="code">{code}</p>
-    <ol>
-      <li>Plug in the scanner. A new one starts with its lights blinking blue. If yours doesn't, hold its BOOT button for 3 seconds.</li>
-      <li>On your phone, join the Wi-Fi network called <strong>Kitchen Scanner</strong>. A setup page opens. If it doesn't, go to http://192.168.4.1</li>
-      <li>Choose your home Wi-Fi, then enter its password and the code above.</li>
+const seconds = (n: number) => (n === 1 ? "1 second" : `${n} seconds`);
+
+export const EditScanner: FC<{ scanner: Scanner; clock: Clock }> = ({ scanner: s, clock }) => (
+  <div class="split">
+    <form method="post" action={`/scanners/${s.id}`} class="card stack">
+      <label>Name<input name="name" value={s.name} maxlength={60} required /></label>
+      <label>
+        Ignore the same item for
+        <Steps name="cooldown_s" value={s.settings.cooldown_s} steps={[5, 10, 15, 30, 60]} show={seconds} />
+        <small>So one item held up a little long isn't bought twice.</small>
+      </label>
+      <label>
+        Notice items closer than
+        <Steps name="present_mm" value={s.settings.present_mm} steps={[60, 80, 100, 120, 150, 200, 300]} show={(n) => `${n / 10} cm (${(n / 25.4).toFixed(1)} in)`} />
+        <small>Lower it if the scanner reacts to things in the can.</small>
+      </label>
+      <label>
+        Take a photo if nothing reads after
+        <Steps name="photo_after_ms" value={s.settings.photo_after_ms} steps={[1000, 2000, 3000, 5000]} show={(n) => seconds(n / 1000)} />
+      </label>
+      <label class="switch">Beep<input type="checkbox" name="sound" checked={s.settings.sound} /></label>
+      <button>Save</button>
+      <small>The scanner picks up changes within 5 minutes.</small>
+    </form>
+    <div>
+      <section>
+        <h2>Right now</h2>
+        <dl class="card">
+          <dt>Last seen</dt><dd>{s.last_seen ? `${clock.day(s.last_seen)}, ${clock.time(s.last_seen)}` : "Never"}</dd>
+          <dt>Wi-Fi</dt><dd>{s.rssi === null ? "Unknown" : `${signal(s.rssi)} (${s.rssi} dBm)`}</dd>
+          <dt>Waiting to send</dt><dd>{s.queue_length ?? 0}</dd>
+          <dt>Firmware</dt><dd>{s.firmware ?? "Unknown"}</dd>
+        </dl>
+      </section>
+      <Confirm label="Remove this scanner" question="It stops working right away. To use it again, pair it with a new code." action={`/scanners/${s.id}/remove`} yes="Remove scanner" />
+    </div>
+  </div>
+);
+
+export const scannerLead = (s: Scanner) => (
+  <><span class={isOnline(s) ? "dot on" : "dot"} />{isOnline(s) ? "Online" : s.last_seen ? "Offline" : "Hasn't checked in yet"}</>
+);
+
+export const PairingCode: FC<{ code: string; minutes: number; scanners: number }> = ({ code, minutes, scanners }) => (
+  <div class="narrow">
+    <div class="card ticket">
+      <p class="code">{code}</p>
+      <small>Works once, within {minutes} minutes</small>
+    </div>
+    <ol class="steps">
+      <li><span class="mark">1</span><div class="grow"><strong>Plug in the scanner</strong><small>A new one blinks blue. If yours doesn't, hold its BOOT button for 3 seconds.</small></div></li>
+      <li><span class="mark">2</span><div class="grow"><strong>Join its Wi-Fi on your phone</strong><small>The network is called Kitchen Scanner. A setup page opens. If it doesn't, go to http://192.168.4.1</small></div></li>
+      <li><span class="mark">3</span><div class="grow"><strong>Choose your home Wi-Fi</strong><small>Enter its password and the code above.</small></div></li>
     </ol>
-    <p class="hint">The code works once, within {minutes} minutes.</p>
-    <a class="button" href="/settings">Done</a>
-  </>
+    <p class="waiting" data-paired={String(scanners)} hidden><span class="spinner" />Waiting for your scanner. This page moves on by itself.</p>
+    <a class="button quiet" href="/settings">Done</a>
+  </div>
 );
 
 export const InviteLink: FC<{ link: string }> = ({ link }) => (
-  <>
-    <p>Send this link to the person you want to add. It works once, within 7 days.</p>
-    <input readonly value={link} aria-label="Invite link" />
-    <p class="hint">Whoever opens it can see your scans and add to your Kroger cart, so send it only to them.</p>
-    <a class="button" href="/settings">Done</a>
-  </>
+  <div class="narrow">
+    <div class="card stack">
+      <label>Invite link<input id="invite" readonly value={link} /></label>
+      <button type="button" data-share="#invite" hidden>Share link</button>
+      <small>It works once, within 7 days. Whoever opens it can see your scans and add to your Kroger cart, so send it only to them.</small>
+    </div>
+    <a class="button quiet" href="/settings">Done</a>
+  </div>
 );
 
-export const Join: FC<{ token: string; from: string; blocked: boolean }> = ({ token, from, blocked }) =>
-  blocked ? (
-    <p>
-      Your account already has its own scans, scanner, Kroger connection or members, and joining {from} would leave
-      those behind. To join, use a different Google account, or delete this one in <a href="/settings">Settings</a> first.
-    </p>
-  ) : (
-    <>
-      <p>{from} invited you to share their household's scanners, lists and Kroger cart.</p>
-      <Button action={`/join/${token}`} label="Join" />
-    </>
-  );
+export const Join: FC<{ token: string; from: string; blocked: boolean }> = ({ token, from, blocked }) => (
+  <div class="narrow card">
+    {blocked ? (
+      <p>
+        Your account already has its own scans, scanner, Kroger connection or members, and joining {from} would leave
+        those behind. To join, use a different Google account, or delete this one in <a href="/settings">Settings</a> first.
+      </p>
+    ) : (
+      <>
+        <p>{from} invited you to share their household's scanners, lists and Kroger cart.</p>
+        <Button action={`/join/${token}`} label="Join" />
+      </>
+    )}
+  </div>
+);
 
 export const DeleteAccount: FC<{ last: boolean }> = ({ last }) => (
-  <>
+  <div class="narrow card">
     <p>
       {last
         ? "This deletes your account and everything in it: scans, photos, lists, scanners and the Kroger connection. It can't be undone."
         : "This deletes your account. The household and its data stay with the other members. It can't be undone."}
     </p>
     <div class="actions">
-      <Button action="/account/delete" label="Delete my account" />
+      <Button action="/account/delete" label="Delete my account" kind="danger" />
       <a class="button quiet" href="/settings">Keep it</a>
     </div>
-  </>
+  </div>
+);
+
+// ---- Signing in ----
+
+/** A carton dropping past the scanner into the can. Colours come from style.css. */
+const Drawing: FC = () => (
+  <svg class="drawing" viewBox="0 0 320 300" aria-hidden="true">
+    <path class="wall" d="M0 0h320v248H0z" />
+    <path class="floor" d="M0 248h320v52H0z" />
+    <path class="shade" d="M76 262h196l24 14H100z" />
+    <path class="beam" d="M160 58L92 150h136z" />
+    <g class="carton">
+      <path class="c1" d="M126 92l12-20h40l12 20v66h-64z" />
+      <path class="c2" d="M174 92l4-20 12 20v66h-16z" />
+      <path class="c3" d="M138 62h40v10h-40z" />
+      <path class="ink" d="M134 116h3v24h-3zM139 116h1v24h-1zM142 116h4v24h-4zM148 116h1v24h-1zM151 116h3v24h-3zM156 116h1v24h-1zM159 116h4v24h-4zM165 116h2v24h-2z" />
+      <path class="laser" d="M130 127h41v2h-41z" />
+    </g>
+    <path class="can1" d="M92 160h136l-12 108H104z" />
+    <path class="can2" d="M188 160h40l-12 108h-34z" />
+    <path class="can3" d="M84 152h152v14H84z" />
+    <path class="ink" d="M126 20h68a6 6 0 0 1 6 6v24a6 6 0 0 1-6 6h-68a6 6 0 0 1-6-6V26a6 6 0 0 1 6-6z" />
+    <path class="laser" d="M138 46h44v5h-44z" />
+    <circle class="light" cx="186" cy="32" r="4" />
+  </svg>
+);
+
+export const SignIn: FC<{ google: boolean; dev: boolean; failed: boolean; refused: boolean }> = (p) => (
+  <div class="signin">
+    <Drawing />
+    <div class="stack">
+      {p.failed && <p class="notice" role="status">Google sign-in didn't finish. Please try again.</p>}
+      {p.refused && <p class="notice" role="status">This is a private site, and that Google account isn't on its list.</p>}
+      {p.google && <Button action="/auth/google" label="Continue with Google" />}
+      {p.google && <p class="hint">New here? This creates your account.</p>}
+      {p.dev && (
+        <form method="post" action="/auth/dev" class="inline">
+          <input type="email" name="email" placeholder="Any email, for testing" aria-label="Test email" required />
+          <button class="quiet">Test sign-in</button>
+        </form>
+      )}
+      {!p.google && !p.dev && <p class="notice">Sign-in isn't set up yet. See docs/setup.md, step 3.</p>}
+    </div>
+  </div>
 );

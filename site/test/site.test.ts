@@ -145,6 +145,13 @@ class Board {
   checkIn = () => call("/api/device/check-in", { method: "POST", headers: this.headers(), body: '{"firmware":"0.2.0"}' });
 }
 
+/** Presses the Undo button in the message that a form's answer carries to the next page. */
+async function undo(p: Person, res: Response) {
+  const cookie = res.headers.getSetCookie().find((c) => c.startsWith("flash="))!.split(";")[0]!.slice(6);
+  const { undo } = JSON.parse(decodeURIComponent(cookie)) as { undo: { action: string; fields: Record<string, string> } };
+  return p.post(undo.action, undo.fields);
+}
+
 const JPEG = new Uint8Array([0xff, 0xd8, 1, 2, 3]);
 const statusOf = (id: string) => env.DB.prepare("SELECT status FROM scans WHERE id = ?").bind(id).first("status");
 const count = (table: string) => env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<number>("n");
@@ -254,8 +261,73 @@ describe("scans", () => {
     await ann.post(`/scans/${id}/list`, { name: "Market beans" });
     expect((await board.scan(BEANS)).body.result).toBe("added");
     expect(cartAdds).toHaveLength(0);
-    expect((await ann.page("/list")).match(/Market beans/g)).toHaveLength(2);
+    const list = await ann.page("/list");
+    expect(list.match(/Market beans/g)).toHaveLength(1);
+    expect(list).toContain("× 2");
+
+    // One tap ticks off both, and Undo brings both back.
+    const done = await ann.post(`/list/${id}/bought`);
+    expect(await ann.page("/list")).not.toContain("Market beans");
+    await undo(ann, done);
+    expect(await ann.page("/list")).toContain("× 2");
   });
+});
+
+describe("Undo", () => {
+  test("a dismissed scan comes back with its photo, which is otherwise deleted after an hour", async () => {
+    const { id } = await board.scan(null);
+    await board.photo(id, JPEG);
+    const done = await ann.post(`/scans/${id}/dismiss`);
+    expect(await statusOf(id)).toBe("dismissed");
+    await runScheduled(env);
+    await undo(ann, done);
+    expect(await statusOf(id)).toBe("needs_you");
+    expect((await ann.get(`/scans/${id}/photo`)).status).toBe(200);
+
+    await ann.post(`/scans/${id}/dismiss`);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE scans SET updated_at = 1 WHERE id = ?").bind(id),
+      env.DB.prepare("UPDATE scan_photos SET created_at = ? WHERE scan_id = ?").bind(Date.now() - 2 * 3_600_000, id),
+    ]);
+    await runScheduled(env);
+    expect((await ann.get(`/scans/${id}/photo`)).status).toBe(404);
+    await ann.post(`/scans/${id}/undismiss`, { was: "needs_you" });
+    expect(await statusOf(id)).toBe("dismissed");
+  });
+
+  test("it can't turn a dismissed scan into one that was added", async () => {
+    const { id } = await board.scan(null);
+    await ann.post(`/scans/${id}/dismiss`);
+    await ann.post(`/scans/${id}/undismiss`, { was: "added" });
+    expect(await statusOf(id)).toBe("dismissed");
+  });
+
+  test("an order marked by mistake can be taken back", async () => {
+    await board.scan(MILK);
+    const done = await ann.post("/list/bought");
+    expect(await ann.page("/list")).not.toContain("Milk");
+    await undo(ann, done);
+    expect(await ann.page("/list")).toContain("Milk");
+  });
+});
+
+test("identifying one unknown item goes on to the next, then home", async () => {
+  const first = await board.scan(null);
+  const second = await board.scan(null, { age_ms: 5000 });
+  const res = await ann.post(`/scans/${first.id}/list`, { name: "Sponges", flow: "next" });
+  expect(res.headers.get("Location")).toBe(`/scans/${second.id}`);
+  expect((await ann.post(`/scans/${second.id}/dismiss`, { flow: "next" })).headers.get("Location")).toBe("/");
+});
+
+test("the first page says what to do next", async () => {
+  expect(await (await person("new@example.com")).page("/")).toContain("get you set up");
+  expect(await ann.page("/")).toContain("Scan something");
+  const before = await (await ann.get("/live")).text();
+  await board.scan(MILK);
+  expect(await ann.page("/")).toContain("All caught up");
+  expect(await (await ann.get("/live")).text()).not.toBe(before);
+  await board.scan(null);
+  expect(await ann.page("/")).toContain("1 scan needs you");
 });
 
 describe("Kroger connection", () => {
@@ -317,7 +389,8 @@ describe("one household can't reach another's data", () => {
       const html = await bob.page(path);
       expect(html, path).not.toMatch(/Milk|Beans|ann@example\.com/);
     }
-    for (const path of [`/scans/${unknown}`, `/scans/${unknown}/photo`, `/items/${MILK_GTIN}`]) {
+    const annScanner = await env.DB.prepare("SELECT id FROM scanners WHERE household_id = ?").bind(ann.household).first("id");
+    for (const path of [`/scans/${unknown}`, `/scans/${unknown}/photo`, `/items/${MILK_GTIN}`, `/scanners/${annScanner}`]) {
       expect((await bob.get(path)).status, path).toBe(404);
     }
   });
@@ -328,7 +401,7 @@ describe("one household can't reach another's data", () => {
     const annId = await env.DB.prepare("SELECT id FROM users WHERE household_id = ?").bind(ann.household).first("id");
     const product = { id: "0001111099999", name: "Mine now" };
     for (const [path, form] of [
-      ...["pick", "list", "retry", "in-cart", "dismiss"].map((a) => [`/scans/${unknown}/${a}`, product] as const),
+      ...["pick", "list", "retry", "in-cart", "dismiss", "undismiss"].map((a) => [`/scans/${unknown}/${a}`, product] as const),
       ["/list/bought", {}],
       [`/list/${unknown}/bought`, {}],
       [`/items/${MILK_GTIN}`, { name: "Hacked", buy_mode: "list" }],
@@ -536,7 +609,8 @@ describe("accounts", () => {
 
 test("every page renders", async () => {
   await board.scan(MILK);
-  const paths = ["/", "/list", "/items", `/items/${MILK_GTIN}`, `/items/${MILK_GTIN}?q=milk`, "/settings", "/account/delete"];
+  const scanner = await env.DB.prepare("SELECT id FROM scanners").first("id");
+  const paths = [`/scanners/${scanner}`, "/", "/list", "/items", `/items/${MILK_GTIN}`, `/items/${MILK_GTIN}?q=milk`, "/settings", "/account/delete"];
   for (const path of [...paths, "/login"]) expect((await ann.get(path)).status, path).toBe(200);
 });
 

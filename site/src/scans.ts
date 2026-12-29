@@ -32,6 +32,7 @@ export interface NewScan {
   replaces?: string;
 }
 
+const HOUR = 60 * MINUTE;
 /** Past this, a scan still marked "processing" was cut off part way. */
 const STUCK_AFTER = 2 * MINUTE;
 
@@ -297,11 +298,27 @@ export async function confirmInCart(env: Env, scan: Scan) {
   await settle(env, scan.household_id, ids, { status: "added" });
 }
 
-export async function dismissScan(env: Env, scan: Scan) {
-  const from: ScanStatus[] = ["needs_you", "failed", "check_cart", "queued", "listed"];
-  const ids = await claim(env, scan.household_id, { id: scan.id }, from);
-  await settle(env, scan.household_id, ids, { status: "dismissed" });
-  await deletePhotos(env, scan.household_id, ids);
+const DISMISSIBLE: ScanStatus[] = ["needs_you", "failed", "check_cart", "queued"];
+
+/** The photo stays for an hour, so that this can be undone. */
+export async function dismissScan(env: Env, scan: Scan): Promise<boolean> {
+  const done = await env.DB.prepare(
+    `UPDATE scans SET status = 'dismissed', updated_at = ?
+     WHERE household_id = ? AND id = ? AND status IN (${DISMISSIBLE.map(() => "?").join(",")})`,
+  )
+    .bind(Date.now(), scan.household_id, scan.id, ...DISMISSIBLE)
+    .run();
+  return done.meta.changes > 0;
+}
+
+export async function undoDismiss(env: Env, scan: Scan, was: string): Promise<void> {
+  if (!DISMISSIBLE.some((s) => s === was)) return;
+  await env.DB.prepare(
+    `UPDATE scans SET status = ?, updated_at = ?
+     WHERE household_id = ? AND id = ? AND status = 'dismissed' AND updated_at > ?`,
+  )
+    .bind(was, Date.now(), scan.household_id, scan.id, Date.now() - HOUR)
+    .run();
 }
 
 export async function addListEntry(env: Env, household: string, name: string): Promise<void> {
@@ -329,6 +346,11 @@ export async function runScheduled(env: Env): Promise<void> {
        WHERE status = 'queued' AND received_at < ?`,
     ).bind(now, now - DAY),
     env.DB.prepare("DELETE FROM scan_photos WHERE created_at < ?").bind(now - 30 * DAY),
+    env.DB.prepare(
+      `DELETE FROM scan_photos WHERE created_at < ? AND EXISTS (SELECT 1 FROM scans s
+         WHERE s.household_id = scan_photos.household_id AND s.id = scan_photos.scan_id
+           AND s.status = 'dismissed' AND s.updated_at < ?)`,
+    ).bind(now - HOUR, now - HOUR),
     env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now),
     env.DB.prepare("DELETE FROM invites WHERE expires_at < ?").bind(now),
     env.DB.prepare("DELETE FROM pairing_codes WHERE expires_at < ?").bind(now),

@@ -18,7 +18,7 @@ export const googleReady = (env: Env) => Boolean(env.GOOGLE_CLIENT_ID && env.GOO
 // Browsers refuse a __Host- cookie unless it is secure and set by this exact site.
 const cookieName = (env: Env, name: string) => (isLocal(env) ? name : `__Host-${name}`);
 
-function setSafeCookie(c: Ctx, name: string, value: string, seconds: number) {
+export function setSafeCookie(c: Ctx, name: string, value: string, seconds: number) {
   setCookie(c, cookieName(c.env, name), value, {
     httpOnly: true,
     secure: !isLocal(c.env),
@@ -29,7 +29,7 @@ function setSafeCookie(c: Ctx, name: string, value: string, seconds: number) {
 }
 
 /** Reads a cookie that is meant to be used once, and clears it. */
-function takeCookie(c: Ctx, name: string): string | undefined {
+export function takeCookie(c: Ctx, name: string): string | undefined {
   const full = cookieName(c.env, name);
   const value = getCookie(c, full);
   if (value) deleteCookie(c, full, { path: "/", secure: !isLocal(c.env) });
@@ -65,6 +65,8 @@ async function signIn(c: Ctx, person: { sub: string; email: string; name: string
 
 /** Remembers an invite while someone signs in or signs up. */
 export const rememberInvite = (c: Ctx, token: string) => setSafeCookie(c, "invite", token, 3600);
+
+export const hasInvite = (c: Ctx) => Boolean(getCookie(c, cookieName(c.env, "invite")));
 
 // ---- A one-time value for sign-in round trips to Google and Kroger ----
 

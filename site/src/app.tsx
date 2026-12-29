@@ -5,21 +5,23 @@ import {
   acceptInvite, createInvite, deleteAccount, findInvite, hasOwnData, members, removeMember,
 } from "./accounts";
 import { deviceApi } from "./device-api";
-import type { App, Ctx } from "./env";
+import { DAY, type App, type Ctx } from "./env";
 import {
   authorizeUrl, disconnect, finishSignIn, krogerConfigured, krogerStatus, KrogerUnavailable, searchByName,
   type KrogerProduct,
 } from "./kroger";
 import {
-  auth, devLogin, finishState, googleReady, rememberInvite, requireUser, sameSiteOnly, startState,
+  auth, devLogin, finishState, googleReady, hasInvite, rememberInvite, requireUser, sameSiteOnly, setSafeCookie, startState, takeCookie,
 } from "./login";
 import {
-  addListEntry, confirmInCart, dismissScan, getScan, pickProduct, putOnList, retryScan, setItemProduct, type Picked, type Scan,
+  addListEntry, confirmInCart, dismissScan, getScan, pickProduct, putOnList, retryScan, setItemProduct, undoDismiss,
+  type Picked, type Scan,
 } from "./scans";
 import { createPairingCode, listScanners, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
+import { Page, type Flash, type PageOptions } from "./ui";
 import {
-  DeleteAccount, EditItem, Identify, InviteLink, Items, Join, List, Page, PairingCode, Scans, Settings, SignIn,
-  type ItemRow, type ListRow, type ScanRow,
+  DeleteAccount, EditItem, EditScanner, headline, Identify, InviteLink, Items, Join, List, PairingCode, scannerLead, Scans,
+  Settings, SignIn, Summary, type Clock, type HomeData, type ItemRow, type ListRow, type ScanRow,
 } from "./views";
 
 /** The whole site. index.ts puts it live, and test-site.tsx adds the simulate page to it. */
@@ -34,6 +36,10 @@ app.use(
     contentSecurityPolicy: {
       defaultSrc: ["'none'"],
       styleSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      connectSrc: ["'self'"],
+      fontSrc: ["'self'"],
+      manifestSrc: ["'self'"],
       imgSrc: ["'self'", "https:"],
       // These buttons submit a form here that redirects to Google's or Kroger's sign-in page.
       formAction: ["'self'", "https://accounts.google.com", "https://api.kroger.com", "https://login.kroger.com"],
@@ -48,15 +54,36 @@ app.use(async (c, next) => {
 });
 app.use(sameSiteOnly);
 
-export const page = (c: Ctx, title: string, body: Child, options: { notice?: string; signedOut?: boolean } = {}) =>
-  c.html(<Page title={title} path={c.req.path} {...options}>{body}</Page>);
+// ---- A message carried over to the next page ----
 
-function when(c: Ctx) {
+const flash = (c: Ctx, f: Flash) => setSafeCookie(c, "flash", JSON.stringify(f), 60);
+
+function takeFlash(c: Ctx): Flash | undefined {
+  try {
+    const f = JSON.parse(takeCookie(c, "flash") ?? "null") as Flash | null;
+    return typeof f?.text === "string" ? f : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export const page = (c: Ctx, title: string, body: Child, options: PageOptions = {}) =>
+  c.html(<Page title={title} path={c.req.path} flash={takeFlash(c)} {...options}>{body}</Page>);
+
+function clock(c: Ctx): Clock {
   const timeZone = (c.req.raw.cf?.timezone as string | undefined) ?? "UTC";
-  const format = new Intl.DateTimeFormat("en-US", {
-    timeZone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-  });
-  return (ms: number) => format.format(ms);
+  const time = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" });
+  const date = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", month: "short", day: "numeric" });
+  const today = date.format(Date.now());
+  const yesterday = date.format(Date.now() - DAY);
+  return {
+    time: (ms) => time.format(ms),
+    day: (ms) => {
+      const day = date.format(ms);
+      if (Date.now() - ms > 7 * DAY) return day;
+      return day === today ? "Today" : day === yesterday ? "Yesterday" : day;
+    },
+  };
 }
 
 async function text(c: Ctx, field: string, max = 200): Promise<string> {
@@ -77,12 +104,17 @@ const signInPage = (c: Ctx, invited: boolean) =>
       dev={devLogin(c.env)}
       failed={c.req.query("failed") !== undefined}
       refused={c.req.query("refused") !== undefined}
-      invited={invited}
     />,
-    { signedOut: true },
+    {
+      signedOut: true,
+      heading: invited ? "You're invited" : "Used it up? Scan it.",
+      lead: invited
+        ? "Sign in to join the household you were invited to."
+        : "Hold it up on its way to the trash, and the replacement goes into your Kroger cart.",
+    },
   );
 
-app.get("/login", (c) => signInPage(c, false));
+app.get("/login", (c) => signInPage(c, hasInvite(c)));
 
 // ---- Everything below needs an account ----
 
@@ -112,7 +144,26 @@ app.get("/", async (c) => {
   const recent = await c.env.DB.prepare(
     `${SCAN_ROWS} AND s.status NOT IN ${ATTENTION} ORDER BY s.scanned_at DESC LIMIT 50`,
   ).bind(household(c)).all<ScanRow>();
-  return page(c, "Scans", <Scans attention={attention.results} recent={recent.results} when={when(c)} />);
+  const data: HomeData = {
+    attention: attention.results,
+    recent: recent.results,
+    scanners: await listScanners(c.env, household(c)),
+    kroger: await krogerStatus(c.env, household(c)),
+    inCart: (await c.env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM scans WHERE household_id = ? AND status = 'added' AND bought_at IS NULL",
+    ).bind(household(c)).first<number>("n")) ?? 0,
+  };
+  return page(c, "Scans", <Scans {...data} clock={clock(c)} />, { heading: headline(data), lead: <Summary {...data} /> });
+});
+
+/** Changes whenever the newest scans or the scanners do. public/app.js asks every few seconds. */
+app.get("/live", async (c) => {
+  const row = await c.env.DB.prepare(
+    `SELECT (SELECT COUNT(*) FROM scanners WHERE household_id = ?) AS scanners,
+       (SELECT group_concat(id || status) FROM
+         (SELECT id, status FROM scans WHERE household_id = ? ORDER BY scanned_at DESC LIMIT 20)) AS scans`,
+  ).bind(household(c), household(c)).first();
+  return c.json(row);
 });
 
 async function search(c: Ctx, query: string): Promise<{ results: KrogerProduct[]; error?: string }> {
@@ -145,8 +196,9 @@ app.get("/scans/:id", async (c) => {
     <Identify
       scan={scan}
       waiting={waiting ?? 1}
-      picker={{ action: `/scans/${scan.id}/pick`, button: "Add this", query, ...(await search(c, query)) }}
+      picker={{ action: `/scans/${scan.id}/pick`, button: "Add", query, ...(await search(c, query)) }}
     />,
+    { back: { href: "/", label: "Scans" }, lead: scan.gtin ? "Pick it once, and it's remembered." : undefined },
   );
 });
 
@@ -166,15 +218,35 @@ async function pickedProduct(c: Ctx): Promise<Picked | null> {
   return /^\d{13}$/.test(id) && name ? { id, name, size: (await text(c, "size")) || null } : null;
 }
 
-const scanAction = (path: string, act: (c: Ctx, scan: Scan) => Promise<unknown>) =>
+/** Says what became of a scan, once someone has acted on it. */
+function outcome(s: Scan): Flash {
+  const name = s.product_name ?? "It";
+  const because = s.detail ? `: ${s.detail}` : "";
+  if (s.status === "added") return { text: `${name} is in your Kroger cart.` };
+  if (s.status === "listed") return { text: `${name} is on your list.` };
+  if (s.status === "queued") return { text: "Kroger isn't answering. This will be retried by itself.", bad: true };
+  if (s.status === "check_cart") return { text: `Kroger gave no clear answer. Check your cart for ${s.product_name ?? "it"}.`, bad: true };
+  return { text: `${name} wasn't added${because}.`, bad: true };
+}
+
+/** After identifying one scan, goes on to the next unknown one, if there is any. */
+async function nextUnknown(c: Ctx): Promise<string> {
+  const id = await c.env.DB.prepare(
+    "SELECT id FROM scans WHERE household_id = ? AND status = 'needs_you' ORDER BY scanned_at DESC LIMIT 1",
+  ).bind(household(c)).first<string>("id");
+  return id ? `/scans/${id}` : "/";
+}
+
+const scanAction = (path: string, act: (c: Ctx, scan: Scan) => Promise<Flash | void>) =>
   app.post(`/scans/:id/${path}`, async (c) => {
     const scan = await getScan(c.env, household(c), c.req.param("id")!);
     if (!scan) return c.notFound();
     // Finish even if the browser goes away, so a cart add is never cut off half way.
     const work = act(c, scan);
     c.executionCtx.waitUntil(work.catch(() => {}));
-    await work;
-    return c.redirect("/", 303);
+    const said = (await work) ?? outcome((await getScan(c.env, household(c), scan.id)) ?? scan);
+    flash(c, said);
+    return c.redirect(!said.bad && (await text(c, "flow")) === "next" ? await nextUnknown(c) : "/", 303);
   });
 
 scanAction("pick", async (c, scan) => {
@@ -186,22 +258,35 @@ scanAction("list", async (c, scan) => {
   if (name) await putOnList(c.env, scan, name);
 });
 scanAction("retry", (c, scan) => retryScan(c.env, scan));
-scanAction("in-cart", (c, scan) => confirmInCart(c.env, scan));
-scanAction("dismiss", (c, scan) => dismissScan(c.env, scan));
+scanAction("in-cart", async (c, scan) => {
+  await confirmInCart(c.env, scan);
+});
+scanAction("dismiss", async (c, scan) => {
+  if (!(await dismissScan(c.env, scan))) return;
+  return { text: "Dismissed.", undo: { action: `/scans/${scan.id}/undismiss`, fields: { was: scan.status } } };
+});
+scanAction("undismiss", async (c, scan) => {
+  await undoDismiss(c.env, scan, await text(c, "was"));
+  return { text: "It's back." };
+});
 
 // ---- Shopping list ----
 
 app.get("/list", async (c) => {
   const sent = await c.env.DB.prepare(
-    `SELECT MIN(id) AS id, MAX(product_name) AS name, COUNT(*) AS count FROM scans
-     WHERE household_id = ? AND status = 'added' AND bought_at IS NULL GROUP BY product_id ORDER BY name`,
+    `SELECT MIN(s.id) AS id, MAX(s.gtin) AS gtin, MAX(s.product_name) AS name, MAX(c.image_url) AS image_url, COUNT(*) AS count
+     FROM scans s LEFT JOIN catalog c ON c.gtin = s.gtin
+     WHERE s.household_id = ? AND s.status = 'added' AND s.bought_at IS NULL GROUP BY s.product_id ORDER BY name`,
   ).bind(household(c)).all<ListRow>();
   const elsewhere = await c.env.DB.prepare(
-    `SELECT s.id, COALESCE(i.name, s.product_name, s.gtin) AS name, 1 AS count
+    `SELECT MIN(s.id) AS id, s.gtin, COALESCE(i.name, s.product_name, s.gtin) AS name, NULL AS image_url, COUNT(*) AS count
      FROM scans s LEFT JOIN items i ON i.household_id = s.household_id AND i.gtin = s.gtin
-     WHERE s.household_id = ? AND s.status = 'listed' AND s.bought_at IS NULL ORDER BY s.scanned_at`,
+     WHERE s.household_id = ? AND s.status = 'listed' AND s.bought_at IS NULL
+     GROUP BY COALESCE(s.gtin, s.id) ORDER BY MIN(s.scanned_at)`,
   ).bind(household(c)).all<ListRow>();
-  return page(c, "Shopping list", <List sent={sent.results} elsewhere={elsewhere.results} />);
+  return page(c, "Shopping list", <List sent={sent.results} elsewhere={elsewhere.results} />, {
+    lead: "What you've used up since your last order.",
+  });
 });
 
 app.post("/list", async (c) => {
@@ -210,23 +295,41 @@ app.post("/list", async (c) => {
   return c.redirect("/list", 303);
 });
 
+/** The time it was ticked off is what Undo looks for. */
+const ticked = (c: Ctx, said: string, at: number) =>
+  flash(c, { text: said, undo: { action: "/list/undo", fields: { at: String(at) } } });
+
 app.post("/list/bought", async (c) => {
-  await c.env.DB.prepare(
+  const now = Date.now();
+  const { meta } = await c.env.DB.prepare(
     "UPDATE scans SET bought_at = ? WHERE household_id = ? AND status = 'added' AND bought_at IS NULL",
-  ).bind(Date.now(), household(c)).run();
+  ).bind(now, household(c)).run();
+  if (meta.changes) ticked(c, "Ordered. The list starts fresh.", now);
+  return c.redirect("/list", 303);
+});
+
+app.post("/list/undo", async (c) => {
+  await c.env.DB.prepare("UPDATE scans SET bought_at = NULL WHERE household_id = ? AND bought_at = ?")
+    .bind(household(c), Number(await text(c, "at")) || 0).run();
   return c.redirect("/list", 303);
 });
 
 app.post("/list/:id/bought", async (c) => {
-  await c.env.DB.prepare("UPDATE scans SET bought_at = ? WHERE household_id = ? AND id = ? AND status = 'listed'")
-    .bind(Date.now(), household(c), c.req.param("id")).run();
+  const now = Date.now();
+  const id = c.req.param("id");
+  // Every scan of the same item shows as one line, so tick them off together.
+  const { meta } = await c.env.DB.prepare(
+    `UPDATE scans SET bought_at = ? WHERE household_id = ? AND status = 'listed' AND bought_at IS NULL
+       AND (id = ? OR gtin = (SELECT gtin FROM scans WHERE household_id = ? AND id = ?))`,
+  ).bind(now, household(c), id, household(c), id).run();
+  if (meta.changes) ticked(c, "Got it.", now);
   return c.redirect("/list", 303);
 });
 
 // ---- Saved items ----
 
 const ITEM_ROWS = `
-  SELECT i.gtin, COALESCE(i.name, c.name) AS name, CASE WHEN i.name IS NULL THEN c.source END AS source, i.buy_mode,
+  SELECT i.gtin, COALESCE(i.name, c.name) AS name, CASE WHEN i.name IS NULL THEN c.source END AS source, i.buy_mode, c.image_url,
     CASE WHEN p.product_id IS NOT NULL THEN p.name WHEN c.kroger_id IS NOT NULL THEN c.name END AS product_name,
     CASE WHEN p.product_id IS NOT NULL THEN p.size WHEN c.kroger_id IS NOT NULL THEN c.size END AS product_size
   FROM items i
@@ -237,7 +340,7 @@ const ITEM_ROWS = `
 app.get("/items", async (c) => {
   const items = await c.env.DB.prepare(`${ITEM_ROWS} ORDER BY COALESCE(i.name, c.name) IS NULL, COALESCE(i.name, c.name) LIMIT 500`)
     .bind(household(c)).all<ItemRow>();
-  return page(c, "Items", <Items items={items.results} />);
+  return page(c, "Items", <Items items={items.results} />, { lead: "Everything you've scanned, and what gets bought when it runs out." });
 });
 
 app.get("/items/:gtin", async (c) => {
@@ -250,8 +353,9 @@ app.get("/items/:gtin", async (c) => {
     item.name ?? "Unnamed item",
     <EditItem
       item={item}
-      picker={{ action: `/items/${item.gtin}/product`, button: "Buy this", query, ...(await search(c, query)) }}
+      picker={{ action: `/items/${item.gtin}/product`, button: "Choose", query, ...(await search(c, query)) }}
     />,
+    { back: { href: "/items", label: "Items" } },
   );
 });
 
@@ -263,7 +367,9 @@ app.post("/items/:gtin", async (c) => {
     `UPDATE items SET name = COALESCE(NULLIF(?, ''), name), buy_mode = ?, updated_at = ?
      WHERE household_id = ? AND gtin = ?`,
   ).bind(name, mode, Date.now(), household(c), gtin).run();
-  return saved.meta.changes ? c.redirect(`/items/${gtin}`, 303) : c.notFound();
+  if (!saved.meta.changes) return c.notFound();
+  flash(c, { text: "Saved." });
+  return c.redirect(`/items/${gtin}`, 303);
 });
 
 app.post("/items/:gtin/product", async (c) => {
@@ -272,17 +378,20 @@ app.post("/items/:gtin/product", async (c) => {
     .bind(household(c), gtin).first();
   if (!exists) return c.notFound();
   const product = await pickedProduct(c);
-  if (product) await setItemProduct(c.env, household(c), gtin, product);
+  if (product) {
+    await setItemProduct(c.env, household(c), gtin, product);
+    flash(c, { text: `From now on, this buys ${product.name}.` });
+  }
   return c.redirect(`/items/${gtin}`, 303);
 });
 
 // ---- Settings ----
 
 const NOTICES: Record<string, string> = {
-  saved: "Saved.",
   joined: "You've joined the household.",
   connected: "Kroger is connected.",
   "connect-failed": "Kroger didn't finish connecting. Please try again.",
+  paired: "Your scanner is connected. Hold something up to try it.",
 };
 
 app.get("/settings", async (c) =>
@@ -294,25 +403,40 @@ app.get("/settings", async (c) =>
       kroger={await krogerStatus(c.env, household(c))}
       members={await members(c.env, household(c))}
       me={c.var.user.id}
-      when={when(c)}
+      clock={clock(c)}
     />,
     { notice: NOTICES[c.req.query("notice") ?? ""] },
   ),
 );
 
+const toSettings = { back: { href: "/settings", label: "Settings" } };
+
+app.get("/scanners/new", (c) => c.redirect("/settings"));
 app.post("/scanners/new", async (c) =>
   page(
     c,
     "Add a scanner",
-    <PairingCode code={await createPairingCode(c.env, household(c))} minutes={PAIRING_MINUTES} />,
+    <PairingCode
+      code={await createPairingCode(c.env, household(c))}
+      minutes={PAIRING_MINUTES}
+      scanners={(await listScanners(c.env, household(c))).length}
+    />,
+    { ...toSettings, lead: "You'll type this code into the scanner's setup page." },
   ),
 );
+app.get("/scanners/:id", async (c) => {
+  const scanner = (await listScanners(c.env, household(c))).find((s) => s.id === c.req.param("id"));
+  if (!scanner) return c.notFound();
+  return page(c, scanner.name, <EditScanner scanner={scanner} clock={clock(c)} />, { ...toSettings, lead: scannerLead(scanner) });
+});
 app.post("/scanners/:id", async (c) => {
   await saveScanner(c.env, household(c), c.req.param("id"), await c.req.parseBody());
-  return c.redirect("/settings?notice=saved", 303);
+  flash(c, { text: "Saved. The scanner picks it up within 5 minutes." });
+  return c.redirect("/settings", 303);
 });
 app.post("/scanners/:id/remove", async (c) => {
   await removeScanner(c.env, household(c), c.req.param("id"));
+  flash(c, { text: "Scanner removed." });
   return c.redirect("/settings", 303);
 });
 
@@ -321,6 +445,7 @@ app.post("/household/invite", async (c) =>
     c,
     "Invite someone",
     <InviteLink link={new URL(`/join/${await createInvite(c.env, c.var.user)}`, c.env.SITE_URL).href} />,
+    { ...toSettings, lead: "Send this link to the person you want to add." },
   ),
 );
 app.post("/household/:id/remove", async (c) => {
@@ -330,7 +455,7 @@ app.post("/household/:id/remove", async (c) => {
 
 app.get("/join/:token", async (c) => {
   const invite = await findInvite(c.env, c.req.param("token"));
-  if (!invite) return page(c, "Invite", <p>This invite has expired or was already used. Ask for a new one.</p>);
+  if (!invite) return page(c, "Invite", <p class="empty">This invite has expired or was already used. Ask for a new one.</p>);
   if (invite.household_id === household(c)) return c.redirect("/settings");
   return page(
     c,
@@ -345,7 +470,7 @@ app.post("/join/:token", async (c) => {
 });
 
 app.get("/account/delete", async (c) =>
-  page(c, "Delete account", <DeleteAccount last={(await members(c.env, household(c))).length === 1} />),
+  page(c, "Delete account", <DeleteAccount last={(await members(c.env, household(c))).length === 1} />, toSettings),
 );
 app.post("/account/delete", async (c) => {
   await deleteAccount(c.env, c.var.user);
@@ -371,5 +496,6 @@ app.get("/kroger/callback", async (c) => {
 
 app.post("/kroger/disconnect", async (c) => {
   await disconnect(c.env, household(c));
+  flash(c, { text: "Kroger is disconnected." });
   return c.redirect("/settings", 303);
 });
