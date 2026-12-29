@@ -8,7 +8,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "assets": { "directory": "./public" },
-  // No database_id yet: the first `wrangler deploy` creates the database and writes the ID here.
+  // The live database. The ID isn't a secret.
   "d1_databases": [
     { "binding": "DB", "database_name": "kitchen-scanner", "database_id": "8ec79740-2183-49cb-927a-39ddbac875f2", "migrations_dir": "migrations" }
   ],
