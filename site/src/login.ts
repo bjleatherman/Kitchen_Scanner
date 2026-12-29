@@ -8,12 +8,17 @@ import type { App, Ctx, Env } from "./env";
 const isLocal = (env: Env) => new URL(env.SITE_URL).hostname === "localhost";
 /** Both settings would have to be wrong for this to be on in production. */
 export const devLogin = (env: Env) => env.DEV_LOGIN === "true" && isLocal(env);
+/** The test site is on a public address, so it only lets in the people on its list. */
+export function mayUse(env: Env, email: string): boolean {
+  if (env.PRIVATE_SITE !== "true" || devLogin(env)) return true;
+  return email !== "" && (env.ALLOWED_EMAILS ?? "").toLowerCase().split(/[\s,;]+/).includes(email.toLowerCase());
+}
 export const googleReady = (env: Env) => Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
 
 // Browsers refuse a __Host- cookie unless it is secure and set by this exact site.
 const cookieName = (env: Env, name: string) => (isLocal(env) ? name : `__Host-${name}`);
 
-function setSafeCookie(c: Ctx, name: string, value: string, seconds: number) {
+export function setSafeCookie(c: Ctx, name: string, value: string, seconds: number) {
   setCookie(c, cookieName(c.env, name), value, {
     httpOnly: true,
     secure: !isLocal(c.env),
@@ -24,7 +29,7 @@ function setSafeCookie(c: Ctx, name: string, value: string, seconds: number) {
 }
 
 /** Reads a cookie that is meant to be used once, and clears it. */
-function takeCookie(c: Ctx, name: string): string | undefined {
+export function takeCookie(c: Ctx, name: string): string | undefined {
   const full = cookieName(c.env, name);
   const value = getCookie(c, full);
   if (value) deleteCookie(c, full, { path: "/", secure: !isLocal(c.env) });
@@ -42,7 +47,7 @@ export const sameSiteOnly: MiddlewareHandler<App> = async (c, next) => {
 export const requireUser: MiddlewareHandler<App> = async (c, next) => {
   const token = getCookie(c, cookieName(c.env, "session"));
   const session = token ? await findSession(c.env, token) : null;
-  if (!token || !session) return c.redirect("/login", 303);
+  if (!token || !session || !mayUse(c.env, session.user.email)) return c.redirect("/login", 303);
   if (session.expiresAt < Date.now() + SESSION_MS / 2) {
     await extendSession(c.env, token);
     setSafeCookie(c, "session", token, SESSION_MS / 1000);
@@ -60,6 +65,8 @@ async function signIn(c: Ctx, person: { sub: string; email: string; name: string
 
 /** Remembers an invite while someone signs in or signs up. */
 export const rememberInvite = (c: Ctx, token: string) => setSafeCookie(c, "invite", token, 3600);
+
+export const hasInvite = (c: Ctx) => Boolean(getCookie(c, cookieName(c.env, "invite")));
 
 // ---- A one-time value for sign-in round trips to Google and Kroger ----
 
@@ -141,6 +148,7 @@ auth.get("/google/callback", async (c) => {
     console.error("Google sign-in failed", e instanceof Error ? e.message : e);
     return c.redirect("/login?failed=1");
   }
+  if (!mayUse(c.env, person.email)) return c.redirect("/login?refused=1");
   return signIn(c, person);
 });
 

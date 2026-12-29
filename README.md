@@ -11,7 +11,7 @@ Anyone with a Google account can sign up. Each household has its own scanners, s
 | `firmware/` | Code for the Seeed XIAO ESP32-S3 Sense (PlatformIO, Arduino) |
 | `site/` | Cloudflare Worker and D1 database: scans, shopping list, Kroger connection, settings |
 | `shared/` | Barcode test cases that the board and the site must agree on |
-| `docs/` | [Setup](docs/setup.md), [board-to-site messages](docs/device-api.md), [things to verify](docs/to-verify.md) |
+| `docs/` | [Setup](docs/setup.md), [board-to-site messages](docs/device-api.md), [test site](docs/test-site.md), [things to verify](docs/to-verify.md) |
 
 ## Try the site on your computer
 
@@ -37,6 +37,8 @@ curl http://localhost:8787/api/device/scans \
 ```
 
 Use a new `scan_id` each time, because a repeated one counts as a resend of the same scan.
+
+Or skip the commands: `npm run dev:test` starts the [test site](docs/test-site.md), which has a page for simulating scans.
 
 ## Tests
 

@@ -1,0 +1,104 @@
+// Small extras. Every page also works without this file.
+{
+  const $ = (selector) => document.querySelector(selector);
+
+  // Show that a tap was heard, and ignore a second one. Kroger can take a few seconds.
+  addEventListener("submit", (e) => {
+    const button = e.submitter;
+    if (e.target.dataset.sent) return e.preventDefault();
+    e.target.dataset.sent = "1";
+    button?.classList.add("busy");
+  });
+  // Coming back with the back button can restore the page as it was left.
+  addEventListener("pageshow", (e) => {
+    if (!e.persisted) return;
+    for (const form of document.querySelectorAll("[data-sent]")) delete form.dataset.sent;
+    for (const button of document.querySelectorAll(".busy")) button.classList.remove("busy");
+  });
+
+  const toast = $(".toast");
+  if (toast) {
+    const hide = () => toast.matches(":hover, :focus-within") ? setTimeout(hide, 2000) : toast.classList.add("gone");
+    setTimeout(hide, toast.matches(".bad") || toast.querySelector("form") ? 9000 : 4500);
+  }
+
+  const filter = $("[data-filter]");
+  if (filter) {
+    const rows = [...document.querySelectorAll(`${filter.dataset.filter} > li`)];
+    const apply = () => {
+      const words = filter.value.toLowerCase().split(/\s+/);
+      for (const row of rows) row.hidden = !words.every((w) => row.textContent.toLowerCase().includes(w));
+      $("[data-none]").hidden = rows.some((row) => !row.hidden);
+    };
+    filter.hidden = false;
+    filter.addEventListener("input", apply);
+    apply();
+  }
+
+  const share = $("[data-share]");
+  if (share) {
+    const field = $(share.dataset.share);
+    const canShare = Boolean(navigator.share);
+    share.textContent = canShare ? "Share link" : "Copy link";
+    share.hidden = false;
+    share.addEventListener("click", async () => {
+      try {
+        if (canShare) return await navigator.share({ url: field.value });
+        await navigator.clipboard.writeText(field.value);
+        share.textContent = "Copied";
+      } catch {
+        field.select();
+      }
+    });
+  }
+
+  // Ask the site for news while the page is on screen, and stop after 15 quiet minutes.
+  const watch = (onNews) => {
+    let last = null;
+    let since = Date.now();
+    let timer = 0;
+    const ask = async () => {
+      clearTimeout(timer);
+      if (document.hidden || Date.now() - since > 15 * 60_000) return;
+      try {
+        const res = await fetch("/live");
+        if (res.redirected) return; // signed out
+        if (res.ok) {
+          const now = await res.text();
+          if (last !== null && now !== last) since = Date.now();
+          await onNews(JSON.parse(now), last !== null && now !== last);
+          last = now;
+        }
+      } catch {
+        // Offline for a moment, for example while joining the scanner's Wi-Fi.
+      }
+      timer = setTimeout(ask, 4000);
+    };
+    document.addEventListener("visibilitychange", () => {
+      since = Date.now();
+      ask();
+    });
+    ask();
+  };
+
+  const pairing = $("[data-paired]");
+  if (pairing) {
+    pairing.hidden = false;
+    watch(({ scanners }) => {
+      if (scanners > Number(pairing.dataset.paired)) location.href = "/settings?notice=paired";
+    });
+  }
+
+  if (location.pathname === "/" && $("nav")) {
+    watch(async (_, changed) => {
+      if (!changed || $("main :focus")) return;
+      const res = await fetch("/");
+      if (!res.ok || res.redirected) return;
+      const next = new DOMParser().parseFromString(await res.text(), "text/html");
+      const seen = new Set([...document.querySelectorAll("[data-id]")].map((row) => row.dataset.id));
+      for (const row of next.querySelectorAll("[data-id]")) if (!seen.has(row.dataset.id)) row.classList.add("fresh");
+      $(".hero").replaceWith(next.querySelector(".hero"));
+      $("main").replaceWith(next.querySelector("main"));
+    });
+  }
+}

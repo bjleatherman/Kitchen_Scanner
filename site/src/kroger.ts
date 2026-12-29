@@ -8,6 +8,9 @@ import type { Env } from "./env";
 const API = "https://api.kroger.com/v1";
 const TIMEOUT_MS = 5000;
 
+const callKroger = (env: Env, url: string, init: RequestInit) =>
+  env.KROGER ? env.KROGER.fetch(url, init) : fetch(url, init);
+
 export interface KrogerProduct {
   id: string;
   name: string;
@@ -34,7 +37,7 @@ class TokenRefused extends Error {}
 async function requestToken(env: Env, form: Record<string, string>): Promise<TokenReply> {
   let res: Response;
   try {
-    res = await fetch(`${API}/connect/oauth2/token`, {
+    res = await callKroger(env, `${API}/connect/oauth2/token`, {
       method: "POST",
       headers: {
         Authorization: `Basic ${btoa(`${env.KROGER_CLIENT_ID}:${env.KROGER_CLIENT_SECRET}`)}`,
@@ -104,7 +107,7 @@ async function searchProducts(env: Env, params: Record<string, string>): Promise
   const token = await getAppToken(env);
   let res: Response;
   try {
-    res = await fetch(`${API}/products?${new URLSearchParams(params)}`, {
+    res = await callKroger(env, `${API}/products?${new URLSearchParams(params)}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
@@ -260,7 +263,7 @@ export async function addToCart(
 
     let res: Response;
     try {
-      res = await fetch(`${API}/cart/add`, {
+      res = await callKroger(env, `${API}/cart/add`, {
         method: "PUT",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ items: [{ upc: productId, quantity, modality: "PICKUP" }] }),

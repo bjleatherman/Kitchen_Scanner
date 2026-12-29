@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler d1 migrations apply DB --local && wrangler dev --infer-origin-from-routes=false",
-    "deploy": "wrangler deploy",
+    "dev:test": "wrangler d1 migrations apply DB --local --env test && wrangler dev --env test --infer-origin-from-routes=false",
+    "deploy": "wrangler deploy --env=",
+    "deploy:test": "wrangler deploy --env test && wrangler d1 migrations apply DB --remote --env test",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "typecheck": "wrangler types && tsc --noEmit",
