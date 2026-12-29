@@ -7,11 +7,21 @@
 namespace camera {
 namespace {
 bool working = false;
+String why;  // the reason it did not start
+
+String text(const char *format, ...) {
+  char line[120];
+  va_list values;
+  va_start(values, format);
+  vsnprintf(line, sizeof(line), format, values);
+  va_end(values);
+  return line;
+}
 
 #ifdef BENCH_SCANNER_ONLY
 // Says why the camera did not start: the board's memory, no answer, or an unknown sensor.
 void explain(const camera_config_t &c) {
-  Serial.printf("  extra memory: %u KB (should be about 8000)\n", unsigned(ESP.getPsramSize() / 1024));
+  why += text("  extra memory: %u KB (should be about 8000)\n", unsigned(ESP.getPsramSize() / 1024));
   // A sensor only answers while it has a clock. The driver stopped its own when it gave up.
   ledcAttach(c.pin_xclk, c.xclk_freq_hz, 1);
   ledcWrite(c.pin_xclk, 1);
@@ -23,7 +33,7 @@ void explain(const camera_config_t &c) {
     Wire1.beginTransmission(address);
     const uint8_t result = Wire1.endTransmission();
     if (result == 5) {  // timed out, and so would every other address
-      Serial.println("  the camera's wires are stuck, so it is badly seated or damaged");
+      why += "  the camera's wires are stuck, so it is badly seated or damaged\n";
       answers = -1;
       break;
     }
@@ -40,9 +50,9 @@ void explain(const camera_config_t &c) {
     Wire1.write(0x0A);
     Wire1.endTransmission();
     if (Wire1.requestFrom(address, 1) == 1) id[2] = Wire1.read();
-    Serial.printf("  something answers at 0x%02x, model %02x%02x or %02x\n", address, id[0], id[1], id[2]);
+    why += text("  something answers at 0x%02x, model %02x%02x or %02x\n", address, id[0], id[1], id[2]);
   }
-  if (answers == 0) Serial.println("  nothing answers on the camera's wires, so it is not connected or has no power");
+  if (answers == 0) why += "  nothing answers on the camera's wires, so it is not connected or has no power\n";
   Wire1.end();
   ledcDetach(c.pin_xclk);
 }
@@ -91,13 +101,16 @@ bool begin() {
   if (working) {
     Serial.printf("Camera found, sensor 0x%x\n", esp_camera_sensor_get()->id.PID);
   } else {
-    Serial.printf("Camera failed to start: %s\n", esp_err_to_name(error));
+    why = text("Camera failed to start: %s\n", esp_err_to_name(error));
 #ifdef BENCH_SCANNER_ONLY
     explain(c);
 #endif
+    Serial.print(why);
   }
   return working;
 }
+
+const char *problem() { return why.c_str(); }
 
 Photo take() {
   Photo photo;

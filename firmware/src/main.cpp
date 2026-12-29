@@ -48,7 +48,6 @@ void setup() {
   working = camera::begin();
   if (working && !camera_reader::begin()) {
     working = false;
-    Serial.println("The camera works, but there is not enough memory to read barcodes.");
   }
   hasDistance = distance::begin();
   preview::begin();
@@ -71,7 +70,9 @@ void loop() {
       Serial.printf("looking: %.1f pictures/s, %lu ms each, sharpness %lu\n",
                     (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.sharpness);
     } else {
-      Serial.println("The camera did not start. The reason is printed once, right after 'Starting the camera'.");
+      // Repeated, because the monitor loses its connection when the board restarts.
+      Serial.print(*camera::problem() ? camera::problem()
+                                      : "The camera works, but there is not enough memory to read barcodes.\n");
     }
     if (!hasDistance) {
       Serial.println("         no distance sensor");
