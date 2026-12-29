@@ -27,7 +27,7 @@ These commands work in PowerShell. Run them in the `site` folder.
 
 1. In Google Cloud, open the OAuth client that the live site uses and add this redirect address:
    `https://test.grocery-scanner.app/auth/google/callback`
-2. Deploy from the `test` branch. The first time, this also creates the database:
+2. Deploy from the `test` branch:
 
    ```sh
    git fetch
