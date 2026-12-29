@@ -7,8 +7,8 @@ import {
 import { deviceApi } from "./device-api";
 import { DAY, type App, type Ctx } from "./env";
 import {
-  authorizeUrl, disconnect, finishSignIn, krogerConfigured, krogerStatus, KrogerUnavailable, searchByName,
-  type KrogerProduct,
+  authorizeUrl, disconnect, findStores, finishSignIn, krogerConfigured, krogerStatus, KrogerUnavailable,
+  type KrogerProduct, type KrogerStore,
 } from "./kroger";
 import {
   auth, devLogin, finishState, googleReady, hasInvite, rememberInvite, requireUser, sameSiteOnly, setSafeCookie, startState, takeCookie,
@@ -21,10 +21,13 @@ import {
   chosenModels, cleanReading, fullName, queueReading, readPhoto, searchWords, sawProduct, type Reading,
 } from "./photo-reader";
 import { createPairingCode, listScanners, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
+import {
+  checkStock, getStore, knownStock, searchAtStore, setFulfillment, setStore, warmStock, type HouseholdStore,
+} from "./stock";
 import { Page, type Flash, type PageOptions } from "./ui";
 import {
   DeleteAccount, EditItem, EditScanner, headline, Identify, InviteLink, Items, Join, List, PairingCode, scannerLead, Scans,
-  Settings, SignIn, Summary, type Clock, type HomeData, type ItemRow, type ListRow, type ScanRow,
+  Settings, SignIn, StorePage, Summary, type Clock, type HomeData, type ItemRow, type ListRow, type ScanRow,
 } from "./views";
 
 /** The whole site. index.ts puts it live, and test-site.tsx adds the simulate page to it. */
@@ -154,9 +157,15 @@ app.get("/", async (c) => {
   const recent = await c.env.DB.prepare(
     `${SCAN_ROWS} AND s.status NOT IN ${ATTENTION} ORDER BY s.scanned_at DESC LIMIT 50`,
   ).bind(household(c)).all<ScanRow>();
+  const store = await getStore(c.env, household(c));
   const data: HomeData = {
     attention: attention.results,
     recent: recent.results,
+    store,
+    // Only what is already known, so that the first page never waits for Kroger.
+    stock: store
+      ? await knownStock(c.env, store, recent.results.flatMap((s) => (s.status === "added" && !s.bought_at && s.product_id) || []))
+      : new Map(),
     scanners: await listScanners(c.env, household(c)),
     kroger: await krogerStatus(c.env, household(c)),
     inCart: (await c.env.DB.prepare(
@@ -170,25 +179,31 @@ app.get("/", async (c) => {
 app.get("/live", async (c) => {
   const row = await c.env.DB.prepare(
     `SELECT (SELECT COUNT(*) FROM scanners WHERE household_id = ?) AS scanners,
-       (SELECT group_concat(id || status) FROM
-         (SELECT id, status FROM scans WHERE household_id = ? ORDER BY scanned_at DESC LIMIT 20)) AS scans,
+       (SELECT group_concat(s.id || s.status || COALESCE(t.checked_at, '')) FROM
+         (SELECT id, status, product_id, household_id FROM scans WHERE household_id = ? ORDER BY scanned_at DESC LIMIT 20) s
+         LEFT JOIN kroger_store k ON k.household_id = s.household_id
+         LEFT JOIN stock t ON t.location_id = k.location_id AND t.product_id = s.product_id) AS scans,
        (SELECT group_concat(scan_id || state) FROM
          (SELECT scan_id, state FROM photo_readings WHERE household_id = ? ORDER BY created_at DESC LIMIT 20)) AS readings`,
   ).bind(household(c), household(c), household(c)).first();
   return c.json(row);
 });
 
-async function search(c: Ctx, query: string): Promise<{ results: KrogerProduct[]; error?: string }> {
+async function limited<T>(c: Ctx, query: string, find: () => Promise<T[]>): Promise<{ results: T[]; error?: string }> {
   if (!query) return { results: [] };
   if (!krogerConfigured(c.env)) return { results: [], error: "Kroger is not set up yet." };
   const { success } = await c.env.LIMIT_SEARCH.limit({ key: household(c) });
   if (!success) return { results: [], error: "That's a lot of searches. Try again in a minute." };
   try {
-    return { results: await searchByName(c.env, query) };
+    return { results: await find() };
   } catch (e) {
     if (e instanceof KrogerUnavailable) return { results: [], error: `${e.message}. Try again in a minute.` };
     throw e;
   }
+}
+
+async function search(c: Ctx, query: string, store: HouseholdStore | null) {
+  return { store, ...(await limited<KrogerProduct>(c, query, () => searchAtStore(c.env, store, query))) };
 }
 
 app.get("/scans/:id", async (c) => {
@@ -210,7 +225,7 @@ app.get("/scans/:id", async (c) => {
       scan={scan}
       canRead={chosenModels(c.env).length > 0}
       waiting={waiting ?? 1}
-      picker={{ action: `/scans/${scan.id}/pick`, button: "Add", query, ...(await search(c, query)) }}
+      picker={{ action: `/scans/${scan.id}/pick`, button: "Add", query, ...(await search(c, query, await getStore(c.env, household(c)))) }}
     />,
     { back: { href: "/", label: "Scans" }, lead: scan.gtin ? "Pick it once, and it's remembered." : undefined },
   );
@@ -258,9 +273,12 @@ const scanAction = (path: string, act: (c: Ctx, scan: Scan) => Promise<Flash | v
     // Finish even if the browser goes away, so a cart add is never cut off half way.
     const work = act(c, scan);
     c.executionCtx.waitUntil(work.catch(() => {}));
-    const said = (await work) ?? outcome((await getScan(c.env, household(c), scan.id)) ?? scan);
-    flash(c, said);
-    return c.redirect(!said.bad && (await text(c, "flow")) === "next" ? await nextUnknown(c) : "/", 303);
+    const said = await work;
+    const after = (await getScan(c.env, household(c), scan.id)) ?? scan;
+    if (after.status === "added") c.executionCtx.waitUntil(warmStock(c.env, household(c), after.product_id));
+    const shown = said ?? outcome(after);
+    flash(c, shown);
+    return c.redirect(!shown.bad && (await text(c, "flow")) === "next" ? await nextUnknown(c) : "/", 303);
   });
 
 scanAction("pick", async (c, scan) => {
@@ -323,17 +341,19 @@ scanAction("undismiss", async (c, scan) => {
 
 app.get("/list", async (c) => {
   const sent = await c.env.DB.prepare(
-    `SELECT MIN(s.id) AS id, MAX(s.gtin) AS gtin, MAX(s.product_name) AS name, MAX(c.image_url) AS image_url, COUNT(*) AS count
+    `SELECT MIN(s.id) AS id, s.product_id, MAX(s.gtin) AS gtin, MAX(s.product_name) AS name, MAX(c.image_url) AS image_url, COUNT(*) AS count
      FROM scans s LEFT JOIN catalog c ON c.gtin = s.gtin
      WHERE s.household_id = ? AND s.status = 'added' AND s.bought_at IS NULL GROUP BY s.product_id ORDER BY name`,
   ).bind(household(c)).all<ListRow>();
   const elsewhere = await c.env.DB.prepare(
-    `SELECT MIN(s.id) AS id, s.gtin, COALESCE(i.name, s.product_name, s.gtin) AS name, NULL AS image_url, COUNT(*) AS count
+    `SELECT MIN(s.id) AS id, NULL AS product_id, s.gtin, COALESCE(i.name, s.product_name, s.gtin) AS name, NULL AS image_url, COUNT(*) AS count
      FROM scans s LEFT JOIN items i ON i.household_id = s.household_id AND i.gtin = s.gtin
      WHERE s.household_id = ? AND s.status = 'listed' AND s.bought_at IS NULL
      GROUP BY COALESCE(s.gtin, s.id) ORDER BY MIN(s.scanned_at)`,
   ).bind(household(c)).all<ListRow>();
-  return page(c, "Shopping list", <List sent={sent.results} elsewhere={elsewhere.results} />, {
+  const store = await getStore(c.env, household(c));
+  const stock = store ? await checkStock(c.env, store, sent.results.flatMap((r) => r.product_id ?? [])) : new Map();
+  return page(c, "Shopping list", <List sent={sent.results} elsewhere={elsewhere.results} store={store} stock={stock} />, {
     lead: "What you've used up since your last order.",
   });
 });
@@ -380,7 +400,8 @@ app.post("/list/:id/bought", async (c) => {
 const ITEM_ROWS = `
   SELECT i.gtin, COALESCE(i.name, c.name) AS name, CASE WHEN i.name IS NULL THEN c.source END AS source, i.buy_mode, c.image_url,
     CASE WHEN p.product_id IS NOT NULL THEN p.name WHEN c.kroger_id IS NOT NULL THEN c.name END AS product_name,
-    CASE WHEN p.product_id IS NOT NULL THEN p.size WHEN c.kroger_id IS NOT NULL THEN c.size END AS product_size
+    CASE WHEN p.product_id IS NOT NULL THEN p.size WHEN c.kroger_id IS NOT NULL THEN c.size END AS product_size,
+    COALESCE(p.product_id, c.kroger_id) AS product_id
   FROM items i
   LEFT JOIN catalog c ON c.gtin = i.gtin
   LEFT JOIN store_products p ON p.household_id = i.household_id AND p.gtin = i.gtin AND p.store = 'kroger'
@@ -397,12 +418,15 @@ app.get("/items/:gtin", async (c) => {
     .bind(household(c), c.req.param("gtin")).first<ItemRow>();
   if (!item) return c.notFound();
   const query = c.req.query("q") ?? "";
+  const store = await getStore(c.env, household(c));
+  const buys = item.buy_mode === "kroger" ? item.product_id : null;
   return page(
     c,
     item.name ?? "Unnamed item",
     <EditItem
       item={item}
-      picker={{ action: `/items/${item.gtin}/product`, button: "Choose", query, ...(await search(c, query)) }}
+      stock={store && buys ? await checkStock(c.env, store, [buys]) : new Map()}
+      picker={{ action: `/items/${item.gtin}/product`, button: "Choose", query, ...(await search(c, query, store)) }}
     />,
     { back: { href: "/items", label: "Items" } },
   );
@@ -450,6 +474,7 @@ app.get("/settings", async (c) =>
     <Settings
       scanners={await listScanners(c.env, household(c))}
       kroger={await krogerStatus(c.env, household(c))}
+      store={await getStore(c.env, household(c))}
       members={await members(c.env, household(c))}
       me={c.var.user.id}
       clock={clock(c)}
@@ -459,6 +484,32 @@ app.get("/settings", async (c) =>
 );
 
 const toSettings = { back: { href: "/settings", label: "Settings" } };
+
+app.get("/store", async (c) => {
+  const zip = (c.req.query("zip") ?? "").trim();
+  const valid = /^\d{5}$/.test(zip);
+  const found = await limited<KrogerStore>(c, valid ? zip : "", () => findStores(c.env, zip));
+  if (zip && !valid) found.error = "Enter a 5-digit ZIP code.";
+  return page(
+    c,
+    "Your store",
+    <StorePage store={await getStore(c.env, household(c))} zip={zip} {...found} />,
+    { ...toSettings, lead: "This is what stock is checked against." },
+  );
+});
+app.post("/store", async (c) => {
+  const store: KrogerStore = { id: await text(c, "id"), name: await text(c, "name"), address: await text(c, "address") };
+  if (!/^[0-9A-Z]{8}$/i.test(store.id) || !store.name) return c.redirect("/store", 303);
+  await setStore(c.env, household(c), store);
+  flash(c, { text: `Stock is now checked at ${store.name}.` });
+  return c.redirect("/store", 303);
+});
+app.post("/store/fulfillment", async (c) => {
+  const how = (await text(c, "how")) === "delivery" ? "delivery" : "pickup";
+  await setFulfillment(c.env, household(c), how);
+  flash(c, { text: `Saved. New items go into your cart for ${how}.` });
+  return c.redirect("/store", 303);
+});
 
 app.get("/scanners/new", (c) => c.redirect("/settings"));
 app.post("/scanners/new", async (c) =>

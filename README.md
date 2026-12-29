@@ -55,6 +55,8 @@ cd firmware && make test        # needs only a C++ compiler
 4. If nobody knows the item, the lights count down while you turn its front to the camera. An AI reads the brand, product and size from that photo.
 5. Anything not in your cart waits on the site under "Needs you", with its photo and what the photo says. Pick the product once and it's automatic from then on.
 
+Choose your store, and pickup or delivery, in Settings to see what's in stock there. That is only information: a scanned item goes into the cart either way.
+
 Kroger's public API can only add to a cart. Wrong items have to be removed in Kroger's own app.
 
 This repository is public. Secrets belong in `site/.dev.vars` (ignored by git) or in `wrangler secret put`, never in a commit. The firmware holds none: each scanner gets its own token when it is paired.

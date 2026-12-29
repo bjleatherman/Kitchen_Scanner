@@ -151,6 +151,30 @@ test("with its own Kroger ID, only product searches are real", async () => {
   expect(outside).toEqual(["POST api.kroger.com/v1/connect/oauth2/token", "GET api.kroger.com/v1/products"]);
 });
 
+test("each pretend item shows a different stock answer, at a pretend store", async () => {
+  const found = await go("/store?zip=45501");
+  expect(found).toContain("Pretend Kroger Uptown");
+  await go("/store", { id: "PRETEND1", name: "Pretend Kroger Uptown", address: "1 Example St" });
+  for (const code of [MILK, "011110990013", "011110990020", "011110990037", "011110990044"]) await scan({ code });
+  const labels = async () => [...(await go("/list")).matchAll(/<\/svg>([^<]+)<\/span><\/span><span class="count"/g)].map((m) => m[1]);
+  // In order of name: beans, coffee, dish soap, milk, paper towels.
+  expect(await labels()).toEqual(["Out of stock", "Not sold at your store", "In stock", "In stock", "Low stock"]);
+  await go("/store/fulfillment", { how: "delivery" });
+  expect((await labels())[2]).toBe("Not available for delivery, only pickup");
+  expect(outside).toEqual([]);
+});
+
+test("with its own Kroger ID, real and pretend stock are combined", async () => {
+  const real = { ...env, KROGER_CLIENT_ID: "id", KROGER_CLIENT_SECRET: "secret" };
+  await go("/store", { id: "01400376", name: "Kroger Landen", address: "" }, real);
+  await go("/simulate/scan", { code: MILK }, real);
+  await go("/simulate/scan", { code: "9506000134352" }, real);
+  await env.DB.prepare("DELETE FROM stock").run();
+  const list = await go("/list", undefined, real);
+  expect(list).toContain("In stock");
+  expect(list).toContain("Stock unknown");
+});
+
 test("every page says it is the test site, and simulating needs a sign-in on this site", async () => {
   for (const path of ["/", "/simulate", "/login"]) expect(await go(path), path).toContain("Test site.");
   cookies.clear();

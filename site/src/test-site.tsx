@@ -98,7 +98,7 @@ const DONE: Record<string, string> = {
 };
 
 const SAMPLES: [label: string, code: string][] = [
-  ...PRODUCTS.slice(0, 2).map((p): [string, string] => [p.name, p.barcode]),
+  ...PRODUCTS.map((p): [string, string] => [p.name, p.barcode]),
   [`${PRODUCTS[0]!.name}, as a QR code`, `https://example.com/01/00${PRODUCTS[0]!.barcode}`],
   ["Something Kroger doesn't know", "9506000134352"],
   ["Deli item weighed in the store", "201234500001"],

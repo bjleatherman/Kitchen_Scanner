@@ -10,6 +10,10 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] One add appears in the cart, as pickup (`addToCart` in `site/src/kroger.ts`).
 - [x] The Connect button gets through Kroger's sign-in. If the browser blocks the redirect, add the blocked address to `formAction` in `site/src/index.tsx`.
 - [ ] The sign-in still works after 30 minutes, and after a few weeks.
+- [ ] Choosing a store by ZIP code works (`findStores` in `site/src/kroger.ts`).
+- [ ] Stock on the list matches Kroger's app for a few items: in stock, out of stock, and not available for pickup. Kroger's documentation contradicts itself on whether a lookup by product ID also looks at the store. If everything says "Stock unknown", it doesn't, and `productsAtStore` has to ask for one product at a time (`/products/{id}`).
+- [ ] An item with "Not sold at your store" really isn't sold there. The site says this when Kroger returns nothing for it.
+- [ ] With delivery chosen on the store page, an added item is in the cart for delivery.
 - [ ] Kroger's terms allow saving product names and sizes.
 
 ## Google sign-in

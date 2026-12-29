@@ -1,8 +1,9 @@
 import type { Child, FC } from "hono/jsx";
-import type { KrogerProduct } from "./kroger";
+import type { KrogerProduct, KrogerStore, StoreStock } from "./kroger";
 import { fullName, sawProduct, type Reading } from "./photo-reader";
 import type { Scan, ScanStatus } from "./scans";
 import type { Scanner } from "./scanners";
+import { availability, type HouseholdStore, type StockMap } from "./stock";
 import { Button, Confirm, Icon, Thumb, Zoom, type IconName } from "./ui";
 
 /** Times in the visitor's own time zone. */
@@ -51,6 +52,12 @@ const Status: FC<{ status: ScanStatus }> = ({ status }) => {
   return <span class={`status ${tone}`}><Icon name={icon} />{label}</span>;
 };
 
+const Stock: FC<{ stock: StoreStock | undefined; store: HouseholdStore }> = ({ stock, store }) => {
+  const { label, tone } = availability(stock, store.fulfillment);
+  const icon = tone === "good" ? "check" : tone === "bad" ? "cross" : tone === "warn" ? "alert" : "question";
+  return <span class={`status ${tone}`}><Icon name={icon} />{label}</span>;
+};
+
 /** What the photo of a scan seems to show, for the first page. */
 function guess(s: ScanRow): string | null {
   if (s.status !== "needs_you" || knownName(s)) return null;
@@ -84,7 +91,11 @@ const Waiting: FC<{ scan: ScanRow; clock: Clock }> = ({ scan: s, clock }) => (
   </li>
 );
 
-const Recent: FC<{ scans: ScanRow[]; clock: Clock }> = ({ scans, clock }) => {
+const Recent: FC<HomeData & { clock: Clock }> = ({ recent: scans, store, stock, clock }) => {
+  /** Only bad news is worth a line here. The shopping list shows all of it. */
+  const hasTrouble = (s: ScanRow) =>
+    store && s.status === "added" && !s.bought_at && s.product_id && stock.has(s.product_id) &&
+    availability(stock.get(s.product_id), store.fulfillment).trouble;
   const days = Map.groupBy(scans, (s) => clock.day(s.scanned_at));
   return (
     <section>
@@ -98,6 +109,7 @@ const Recent: FC<{ scans: ScanRow[]; clock: Clock }> = ({ scans, clock }) => {
                 <>
                   <strong>{nameOf(s)}</strong>
                   <Status status={s.status} />
+                  {hasTrouble(s) && <Stock stock={stock.get(s.product_id!)} store={store!} />}
                   {s.detail && <small>{s.detail}</small>}
                 </>
               );
@@ -136,6 +148,8 @@ export interface HomeData {
   kroger: KrogerState;
   /** How many were sent to the cart since the last order. */
   inCart: number;
+  store: HouseholdStore | null;
+  stock: StockMap;
 }
 
 /** What the top of the first page says, which is the most useful thing right now. */
@@ -199,7 +213,7 @@ export const Scans: FC<HomeData & { clock: Clock }> = (d) => (
         <ul class="cards">{d.attention.map((s) => <Waiting scan={s} clock={d.clock} />)}</ul>
       </section>
     )}
-    {d.recent.length > 0 && <Recent scans={d.recent} clock={d.clock} />}
+    {d.recent.length > 0 && <Recent {...d} />}
   </>
 );
 
@@ -211,6 +225,7 @@ interface PickerProps {
   results: KrogerProduct[];
   error?: string;
   button: string;
+  store: HouseholdStore | null;
 }
 
 const Picker: FC<PickerProps & { title: string }> = (p) => (
@@ -221,7 +236,11 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
       <button class="quiet"><Icon name="search" />Search</button>
     </form>
     {p.error && <p class="notice" role="status">{p.error}</p>}
-    {p.query && !p.error && p.results.length === 0 && <p class="empty">Nothing found. Try fewer words.</p>}
+    {p.query && !p.error && p.results.length === 0 && (
+      <p class="empty">
+        {p.store ? <>Nothing found at {p.store.name}. Try fewer words, or <a href="/store">change your store</a>.</> : "Nothing found. Try fewer words."}
+      </p>
+    )}
     {p.results.length > 0 && (
       <ul class="rows">
         {p.results.map((r) => (
@@ -236,6 +255,7 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
                 <span class="grow">
                   <strong>{r.name}</strong>
                   <small>{[r.brand, r.size].filter(Boolean).join(" · ")}</small>
+                  {p.store && <Stock stock={r.stock} store={p.store} />}
                 </span>
                 <span class="pick">{p.button}</span>
               </button>
@@ -244,7 +264,12 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
         ))}
       </ul>
     )}
-    {p.results.length > 0 && <p class="hint">Check the size. That exact package is what gets bought.</p>}
+    {p.results.length > 0 && (
+      <p class="hint">
+        Check the size. That exact package is what gets bought.
+        {p.store && ` Stock is for ${p.store.fulfillment} at ${p.store.name}.`}
+      </p>
+    )}
   </section>
 );
 
@@ -337,20 +362,39 @@ export const Identify: FC<{ scan: ScanRow; waiting: number; canRead: boolean; pi
 
 // ---- Shopping list ----
 
-export interface ListRow { id: string; gtin: string | null; name: string; image_url: string | null; count: number }
+export interface ListRow { id: string; product_id: string | null; gtin: string | null; name: string; image_url: string | null; count: number }
 
-export const List: FC<{ sent: ListRow[]; elsewhere: ListRow[] }> = ({ sent, elsewhere }) => (
+/** Says up front how much of the list can't be ordered. */
+const Missing: FC<{ sent: ListRow[]; store: HouseholdStore; stock: StockMap }> = ({ sent, store, stock }) => {
+  const known = sent.filter((r) => r.product_id && stock.has(r.product_id));
+  const n = known.filter((r) => availability(stock.get(r.product_id!), store.fulfillment).trouble).length;
+  if (!n) return null;
+  return (
+    <p class="notice">
+      {n === 1 ? "1 item" : `${n} items`} may be missing from your {store.fulfillment} order. Look for something else to
+      buy instead when you review your cart.
+    </p>
+  );
+};
+
+export const List: FC<{
+  sent: ListRow[]; elsewhere: ListRow[]; store: HouseholdStore | null; stock: StockMap;
+}> = ({ sent, elsewhere, store, stock }) => (
   <div class="columns">
     <section>
       <h2>Sent to your Kroger cart</h2>
       {sent.length === 0 ? <p class="empty">Nothing sent since your last order.</p> : (
         <>
+          {store && <Missing sent={sent} store={store} stock={stock} />}
           <ul class="rows">
             {sent.map((r) => (
               <li>
                 <div class="item">
                   <Thumb src={r.image_url} name={r.name} />
-                  <span class="grow"><strong>{r.name}</strong></span>
+                  <span class="grow">
+                    <strong>{r.name}</strong>
+                    {store && r.product_id && <Stock stock={stock.get(r.product_id)} store={store} />}
+                  </span>
                   <span class="count">× {r.count}</span>
                 </div>
               </li>
@@ -361,6 +405,11 @@ export const List: FC<{ sent: ListRow[]; elsewhere: ListRow[] }> = ({ sent, else
             <Button action="/list/bought" label="I ordered these" kind="quiet" />
           </div>
           <p class="hint">This is what was sent, not what is in the cart now. Review and order in Kroger's app.</p>
+          <p class="hint">
+            {store
+              ? <>Stock is for {store.fulfillment} at {store.name}, checked within the last half hour. <a href="/store">Change</a></>
+              : <><a href="/store">Choose your store</a> to see what's in stock.</>}
+          </p>
         </>
       )}
     </section>
@@ -400,6 +449,7 @@ export interface ItemRow {
   buy_mode: "kroger" | "list";
   product_name: string | null;
   product_size: string | null;
+  product_id: string | null;
 }
 
 export const Items: FC<{ items: ItemRow[] }> = ({ items }) =>
@@ -429,7 +479,7 @@ export const Items: FC<{ items: ItemRow[] }> = ({ items }) =>
     </>
   );
 
-export const EditItem: FC<{ item: ItemRow; picker: PickerProps }> = ({ item, picker }) => (
+export const EditItem: FC<{ item: ItemRow; stock: StockMap; picker: PickerProps }> = ({ item, stock, picker }) => (
   <div class="split">
     <form method="post" action={`/items/${item.gtin}`} class="card stack">
       <label>Name<input name="name" value={item.name ?? ""} maxlength={200} required /></label>
@@ -461,6 +511,7 @@ export const EditItem: FC<{ item: ItemRow; picker: PickerProps }> = ({ item, pic
             <div class="grow">
               <strong>{item.product_name}</strong>
               {item.product_size && <small>{item.product_size}</small>}
+              {picker.store && item.product_id && <Stock stock={stock.get(item.product_id)} store={picker.store} />}
             </div>
           </div>
         </section>
@@ -479,10 +530,11 @@ const signal = (rssi: number) => (rssi >= -60 ? "strong" : rssi >= -72 ? "OK" : 
 export const Settings: FC<{
   scanners: Scanner[];
   kroger: KrogerState;
+  store: HouseholdStore | null;
   members: { id: string; email: string; name: string | null }[];
   me: string;
   clock: Clock;
-}> = ({ scanners, kroger, members, me, clock }) => (
+}> = ({ scanners, kroger, store, members, me, clock }) => (
   <div class="columns">
     <section>
       <h2>Kroger</h2>
@@ -510,6 +562,23 @@ export const Settings: FC<{
         )}
       </div>
     </section>
+    {kroger !== "not_set_up" && (
+      <section>
+        <h2>Your store</h2>
+        <ul class="rows">
+          <li>
+            <a class="item" href="/store">
+              <span class="thumb"><Icon name="store" /></span>
+              <span class="grow">
+                <strong>{store?.name ?? "Choose your store"}</strong>
+                <small>{store ? `${store.address} · ${store.fulfillment === "pickup" ? "Pickup" : "Delivery"}` : "To see what's in stock there."}</small>
+              </span>
+              <Icon name="next" />
+            </a>
+          </li>
+        </ul>
+      </section>
+    )}
     <section>
       <h2>Scanners</h2>
       {scanners.length > 0 && (
@@ -560,6 +629,58 @@ export const Settings: FC<{
         <Button action="/auth/logout" label="Sign out" kind="quiet" />
         <a class="button plain" href="/account/delete">Delete account</a>
       </div>
+    </section>
+  </div>
+);
+
+export const StorePage: FC<{
+  store: HouseholdStore | null; zip: string; results: KrogerStore[]; error?: string;
+}> = ({ store, zip, results, error }) => (
+  <div class="columns">
+    {store && (
+      <section>
+        <h2>{store.name}</h2>
+        <form method="post" action="/store/fulfillment" class="card stack">
+          <p>{store.address}</p>
+          <fieldset>
+            <legend>How you get your groceries</legend>
+            <label class="choice"><input type="radio" name="how" value="pickup" checked={store.fulfillment === "pickup"} />Pickup</label>
+            <label class="choice"><input type="radio" name="how" value="delivery" checked={store.fulfillment === "delivery"} />Delivery</label>
+          </fieldset>
+          <button>Save</button>
+        </form>
+        <p class="hint">
+          This doesn't change the store in your Kroger account. Kroger doesn't let this site see or set that, so check
+          that it's the same one when you order.
+        </p>
+      </section>
+    )}
+    <section>
+      <h2>{store ? "Use another store" : "Find your store"}</h2>
+      <form method="get" action="/store" class="inline" role="search">
+        <input name="zip" value={zip} inputmode="numeric" autocomplete="postal-code" maxlength={5} placeholder="ZIP code" aria-label="ZIP code" enterkeyhint="search" required />
+        <button class="quiet"><Icon name="search" />Search</button>
+      </form>
+      {error && <p class="notice" role="status">{error}</p>}
+      {zip && !error && results.length === 0 && <p class="empty">No store within 25 miles.</p>}
+      {results.length > 0 && (
+        <ul class="rows">
+          {results.map((s) => (
+            <li>
+              <form method="post" action="/store">
+                <input type="hidden" name="id" value={s.id} />
+                <input type="hidden" name="name" value={s.name} />
+                <input type="hidden" name="address" value={s.address} />
+                <button class="item">
+                  <span class="grow"><strong>{s.name}</strong><small>{s.address}</small></span>
+                  <span class="pick">Choose</span>
+                </button>
+              </form>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p class="hint">Stores of every Kroger-owned chain are listed.</p>
     </section>
   </div>
 );
