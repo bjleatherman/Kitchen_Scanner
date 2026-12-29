@@ -27,6 +27,6 @@
     // The site's own address. The Google and Kroger redirect addresses are built from it.
     "SITE_URL": "https://grocery-scanner.app",
     // From your Google Cloud OAuth client. The ID is public; the secret is not.
-    "GOOGLE_CLIENT_ID": ""
+    "GOOGLE_CLIENT_ID": "369594404022-v831tnhonv5uuqrt69vh44sf2jmm81qv.apps.googleusercontent.com"
   }
 }
