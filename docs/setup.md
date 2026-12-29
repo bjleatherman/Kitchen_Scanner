@@ -1,6 +1,6 @@
 # Setup
 
-Steps 1 to 4 set up the site, and step 5 a scanner. Step 4 can wait until your Kroger app is ready.
+Steps 1 to 4 set up the site, and step 5 a scanner. [Automatic deploys](#automatic-deploys) come last. Step 4 can wait until your Kroger app is ready.
 
 If you started setting up Cloudflare Access for `grocery-scanner.app`, delete that Access application. It would put a second login in front of this one and block the scanners.
 
@@ -13,13 +13,19 @@ Follow "Try the site on your computer" in the [README](../README.md).
 ```sh
 cd site
 npx wrangler login
-npm run deploy                       # creates the database and adds its ID to wrangler.jsonc
+npx wrangler d1 create kitchen-scanner   # answer no if it offers to edit the config
+```
+
+Put the `database_id` it prints on the `DB` line in `wrangler.jsonc`, and commit it. It isn't a secret. Then:
+
+```sh
+npm run deploy
 npm run db:migrate:remote            # creates the tables
 openssl rand -hex 32                 # makes a key for encrypting Kroger logins
 npx wrangler secret put TOKEN_KEY    # paste the key here
 ```
 
-Commit the `database_id` that the deploy adds to `wrangler.jsonc`. It isn't a secret. Keep a private copy of `TOKEN_KEY`: if it changes, everyone has to connect Kroger again.
+Keep a private copy of `TOKEN_KEY`: if it changes, everyone has to connect Kroger again.
 
 The address `grocery-scanner.app` is already set in `wrangler.jsonc`. To use another one, change both `routes` and `SITE_URL`.
 
@@ -91,3 +97,28 @@ SITE_URL=http://192.168.1.20:8787 pio run -e local -t upload
 | Light strip data | D7 |
 
 Pins are set in `firmware/include/config.h`.
+
+## Automatic deploys
+
+GitHub Actions runs the site tests and firmware builds on every pull request. When a change reaches `main`, Cloudflare's Workers Builds tests the site again and deploys it. It doesn't wait for GitHub Actions, so the build command below is what stops a broken site from going live.
+
+In the Cloudflare dashboard, open **Workers & Pages**, `kitchen-scanner`, **Settings**, **Builds**, and connect this repository:
+
+| Setting | Value |
+| --- | --- |
+| Production branch | `main` |
+| Preview builds (other branches) | Off |
+| Root directory | `site` |
+| Build command | `npm run typecheck && npm test` |
+| Deploy command | `npx wrangler d1 migrations apply DB --remote && npx wrangler deploy` |
+| Watch paths, include | `site/*`, `shared/*` |
+
+Cloudflare's docs don't list database access among the permissions of the token it creates for builds. Under **My Profile**, **API Tokens**, edit that token and add **Account, D1, Edit**.
+
+Secrets stay on the Worker, and deploys keep them. Everything under `vars` in `wrangler.jsonc` is replaced by what is on `main`, so change those values in the repository and not in the dashboard.
+
+**Database changes** run just before the new code goes live, so the old code runs on the new tables for a moment. Add columns and tables first, and remove old ones in a later change. Never edit a migration that has already run.
+
+**To undo a bad deploy**, open the Worker's **Deployments** page and roll back, then revert the change on `main`. This doesn't undo database changes.
+
+Scanners aren't updated automatically. Their firmware goes on over USB, as in step 5.
