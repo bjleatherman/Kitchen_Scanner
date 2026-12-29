@@ -25,22 +25,18 @@ Follow "Try the site on your computer" in the [README](../README.md), but start 
 
 These commands work in PowerShell. Run them in the `site` folder.
 
-1. Create the database, and answer no if it offers to edit the config:
-
-   ```sh
-   npx wrangler d1 create kitchen-scanner-test
-   ```
-
-   In `wrangler.jsonc`, add the `database_id` it prints to the `DB` line under `env.test`, and commit it. It isn't a secret.
-2. In Google Cloud, open the OAuth client that the live site uses and add this redirect address:
+1. In Google Cloud, open the OAuth client that the live site uses and add this redirect address:
    `https://test.grocery-scanner.app/auth/google/callback`
-3. Create the tables and deploy:
+2. Deploy from the `test` branch. The first time, this also creates the database:
 
    ```sh
+   git fetch
+   git switch test
+   npm install
    npm run deploy:test
    ```
 
-4. Add the two secrets. Each command asks for the value:
+3. Add the two secrets. Each command asks for the value:
 
    ```sh
    npx wrangler secret put GOOGLE_CLIENT_SECRET --env test
@@ -48,15 +44,25 @@ These commands work in PowerShell. Run them in the `site` folder.
    ```
 
    The first is the live site's Google client secret. If you no longer have it, add a second secret to the same OAuth client. The old one keeps working. The second is the Google addresses that may sign in, separated by commas.
-5. Open <https://test.grocery-scanner.app>, sign in, and choose **Simulate**.
+4. Open <https://test.grocery-scanner.app>, sign in, and choose **Simulate**.
 
 **Always include `--env test`.** Without it, wrangler commands act on the live site.
 
 ## Deploys
 
-To try a change before it goes live, run `npm run deploy:test` from its branch.
+The test site runs the `test` branch, and the live site runs `main`. To try a change, merge it into `test`. When it's good, merge it into `main`.
 
-To also deploy it whenever `main` changes, connect the repository to the `kitchen-scanner-test` Worker in Cloudflare, with the same build settings as the live site except the deploy command, which is `npm run deploy:test`.
+To deploy every change on `test` automatically, open the `kitchen-scanner-test` Worker in Cloudflare, then **Settings**, **Builds**, and connect this repository:
+
+| Setting | Value |
+| --- | --- |
+| Production branch | `test` |
+| Preview builds (other branches) | Off |
+| Root directory | `site` |
+| Build command | `npm run typecheck && npm test` |
+| Deploy command | `npm run deploy:test` |
+
+Use the same build token as the live site, because it needs permission to edit D1.
 
 ## Real product searches (optional)
 
