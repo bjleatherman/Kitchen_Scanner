@@ -9,6 +9,7 @@
 #include "config.h"
 #include "distance.h"
 #include "feedback.h"
+#include "focus.h"
 #include "preview.h"
 #include "saved.h"
 #include "scan_gate.h"
@@ -67,8 +68,8 @@ void loop() {
   if (millis() - lastReport >= 2000) {
     const camera_reader::Status s = camera_reader::status();
     if (working) {
-      Serial.printf("looking: %.1f pictures/s, %lu ms each, sharpness %lu\n",
-                    (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.sharpness);
+      Serial.printf("looking: %.1f pictures/s, %lu ms each, sharpness %lu, focus %s\n",
+                    (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.sharpness, focus::state());
     } else {
       // Repeated, because the monitor loses its connection when the board restarts.
       Serial.print(*camera::problem() ? camera::problem()

@@ -57,7 +57,7 @@ Each time `camera-bench` starts, it tests the lights and buzzer: green, then amb
 The monitor prints a line like this every 2 seconds:
 
 ```
-looking: 1.8 pictures/s, 430 ms each, sharpness 210
+looking: 1.0 pictures/s, 1000 ms each, sharpness 210, focus fixed
 ```
 
 The line below it shows the distance sensor's reading, or says there isn't one.
@@ -71,10 +71,12 @@ Tilt shiny packages slightly so the light doesn't reflect into the camera.
 
 ## If nothing reads
 
-The camera's focus is fixed, probably for things farther away. A UPC needs its thinnest bars to stay separate in the picture.
+With an autofocus OV5640 camera, the monitor says `focus searching` or `focus locked`. Hold the package still until it locks. Keep the heat sink on, because this camera runs hot.
+
+Other cameras say `focus fixed`, probably set for things farther away. A UPC needs its thinnest bars to stay separate in the picture.
 
 - **Bars are sharp but small:** bring the package closer.
-- **Bars are blurry up close and tiny when sharp:** the lens needs refocusing. On most of these camera modules the lens is a small threaded barrel, lightly glued. Turning it counterclockwise, a fraction of a turn at a time, focuses closer. **This can break the camera**, and far-away things will then be blurry. Watch the preview while you turn it, and stop when a package at about 12 cm is sharp.
+- **Bars are blurry up close and tiny when sharp, on a fixed-focus camera:** the lens needs refocusing. On most of these camera modules the lens is a small threaded barrel, lightly glued. Turning it counterclockwise, a fraction of a turn at a time, focuses closer. **This can break the camera**, and far-away things will then be blurry. Watch the preview while you turn it, and stop when a package at about 12 cm is sharp.
 - **A big QR code reads but a UPC doesn't:** that is also a focus problem.
 
 ## Use it for real

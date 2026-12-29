@@ -4,6 +4,8 @@
 #include <Wire.h>
 #include <esp_camera.h>
 
+#include "focus.h"
+
 namespace camera {
 namespace {
 bool working = false;
@@ -100,6 +102,7 @@ bool begin() {
   working = error == ESP_OK;
   if (working) {
     Serial.printf("Camera found, sensor 0x%x\n", esp_camera_sensor_get()->id.PID);
+    focus::begin();
   } else {
     why = text("Camera failed to start: %s\n", esp_err_to_name(error));
 #ifdef BENCH_SCANNER_ONLY
