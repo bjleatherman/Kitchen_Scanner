@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
+import type { Child } from "hono/jsx";
 import { app, page } from "./app";
+import { Button, Confirm, Tab, Thumb } from "./ui";
 import type { App, Ctx, Env } from "./env";
 import { krogerStatus } from "./kroger";
 import {
@@ -97,110 +99,125 @@ const SAMPLES: [label: string, code: string][] = [
   ["A QR code that isn't a product", "https://example.com/recipes"],
 ];
 
-const Post = (p: { action: string; label: string; quiet?: boolean; fields?: Record<string, string> }) => (
-  <form method="post" action={`/simulate/${p.action}`}>
-    {Object.entries(p.fields ?? {}).map(([name, value]) => <input type="hidden" name={name} value={value} />)}
-    <button class={p.quiet ? "quiet" : undefined}>{p.label}</button>
-  </form>
-);
+const Post = ({ action, ...rest }: Parameters<typeof Button>[0]) => <Button action={`/simulate/${action}`} {...rest} />;
 
 const Answer = ({ result, scan, photo }: { result: string; scan: Scan; photo?: string }) => {
   const r = RESULTS[result];
   if (!r) return null;
   return (
-    <section>
-      <h2>What the scanner did</h2>
-      <ul class="rows">
-        <li role="status">
-          <svg width="48" height="48" aria-hidden="true"><circle cx="24" cy="24" r="20" fill={r.color} stroke="#8888" /></svg>
-          <div class="grow">
-            <strong>{r.light}</strong>
-            <small>{scan.product_name ?? scan.gtin ?? scan.raw_code ?? "No barcode"} · {r.meaning}</small>
-            {scan.detail && <small>Site's note: {scan.detail}</small>}
-            {photo && <small>{PHOTO[photo] ?? `The site refused the photo (${photo}).`}</small>}
-          </div>
-        </li>
-      </ul>
-      <div class="actions after">
+    <div class="card">
+      <div class="device" role="status">
+        <svg viewBox="0 0 144 84" aria-hidden="true">
+          <rect x="4" y="4" width="136" height="76" rx="16" fill="#1c1a14" stroke="#8886" stroke-width="2" />
+          <rect x="22" y="22" width="100" height="14" rx="7" fill={r.color} />
+          <rect x="16" y="16" width="112" height="26" rx="13" fill={r.color} opacity=".3" />
+          <rect x="46" y="56" width="52" height="8" rx="4" fill="#e5432d" />
+        </svg>
+        <strong>{r.light}</strong>
+        <span>{scan.product_name ?? scan.gtin ?? scan.raw_code ?? "No barcode"}</span>
+        <small>{r.meaning}</small>
+        {scan.detail && <small>Site's note: {scan.detail}</small>}
+        {photo && <small>{PHOTO[photo] ?? `The site refused the photo (${photo}).`}</small>}
+      </div>
+      <div class="actions">
         {scan.status === "needs_you" && <a class="button" href={`/scans/${scan.id}`}>Identify</a>}
-        <Post action="resend" label="Send it again, same scan ID" quiet fields={{ id: scan.id }} />
+        <Post action="resend" label="Send it again, same scan ID" kind="quiet" fields={{ id: scan.id }} />
         {!scan.raw_code && scan.status === "needs_you" && (
-          <Post action="scan" label="Now its barcode reads" quiet fields={{ code: PRODUCTS[0]!.barcode, replaces: scan.id }} />
+          <Post action="scan" label="Now its barcode reads" kind="quiet" fields={{ code: PRODUCTS[0]!.barcode, replaces: scan.id }} />
         )}
       </div>
-    </section>
+    </div>
   );
 };
 
-const Simulate = (p: { scanner: Scanner; mode: Mode; cart: CartRow[]; kroger: string; answer?: unknown }) => (
+const Simulate = (p: { scanner: Scanner; mode: Mode; cart: CartRow[]; kroger: string; answer?: Child }) => (
   <>
     {p.kroger !== "connected" && (
-      <p class="notice">
-        The pretend Kroger account isn't connected, so scans will show red. Connect it in <a href="/settings">Settings</a>.
-      </p>
+      <div class="notice">
+        <p>The pretend Kroger account isn't connected, so scans will show red.</p>
+        <Button action="/kroger/connect" label="Connect pretend Kroger" />
+      </div>
     )}
-    {p.answer}
-    <section>
-      <h2>Hold up an item</h2>
-      <div class="actions">
-        {SAMPLES.map(([label, code]) => <Post action="scan" label={label} quiet fields={{ code }} />)}
-        <Post action="scan" label="No readable barcode" quiet />
+    <div class="split">
+      <div>
+        {p.answer}
+        <section>
+          <h2>Hold up an item</h2>
+          <ul class="rows">
+            {[...SAMPLES, ["No readable barcode", ""]].map(([label, code]) => (
+              <li>
+                <form method="post" action="/simulate/scan">
+                  <input type="hidden" name="code" value={code} />
+                  <button class="item"><Thumb src={null} name={code ? label! : null} /><span class="grow">{label}</span><span class="pick">Scan</span></button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        </section>
       </div>
-      <form method="post" action="/simulate/scan" enctype="multipart/form-data" class="stack after">
-        <label>
-          Any barcode or QR code text
-          <input name="code" placeholder="Empty means no readable barcode" maxlength={512} autocomplete="off" autofocus />
-        </label>
-        <label>
-          When
-          <select name="age">
-            <option value="0">Just now</option>
-            <option value="300">5 minutes ago, while Wi-Fi was down</option>
-            <option value="7200">2 hours ago, while Wi-Fi was down</option>
-          </select>
-        </label>
-        <label>
-          Photo it takes, a JPEG under 1 MB (optional)
-          <input type="file" name="photo" accept="image/jpeg" />
-        </label>
-        <button>Scan</button>
-      </form>
-    </section>
-    <section>
-      <h2>Scanner</h2>
-      <p>
-        {p.scanner.name}: ignores repeats for {p.scanner.settings.cooldown_s} s, sees items within{" "}
-        {p.scanner.settings.present_mm} mm, takes a photo after {p.scanner.settings.photo_after_ms} ms, sound{" "}
-        {p.scanner.settings.sound ? "on" : "off"}. Change these in <a href="/settings">Settings</a>.
-      </p>
-      <Post action="check-in" label="Check in" quiet />
-    </section>
-    <section>
-      <h2>Pretend Kroger</h2>
-      <form method="post" action="/simulate/mode" class="inline">
-        <select name="mode" aria-label="How Kroger behaves">
-          {Object.entries(MODES).map(([value, label]) => (
-            <option value={value} selected={value === p.mode}>{label}</option>
-          ))}
-        </select>
-        <button>Set</button>
-      </form>
-      <p class="hint">This applies to everyone using the test site.</p>
-      <h2>Pretend cart</h2>
-      {p.cart.length === 0 ? <p>Empty.</p> : (
-        <ul class="rows">
-          {p.cart.map((i) => <li><span class="grow">{i.name ?? i.product_id}</span><span>× {i.quantity}</span></li>)}
-        </ul>
-      )}
-    </section>
-    <section>
-      <h2>Tools</h2>
-      <div class="actions">
-        <Post action="job" label="Run the 5-minute job now" quiet />
-        <Post action="start-over" label="Clear scans, items and cart" quiet />
+      <div>
+        <section>
+          <h2>Pretend cart</h2>
+          {p.cart.length === 0 ? <p class="empty">Empty.</p> : (
+            <ul class="rows">
+              {p.cart.map((i) => (
+                <li><div class="item"><span class="grow">{i.name ?? i.product_id}</span><span class="count">× {i.quantity}</span></div></li>
+              ))}
+            </ul>
+          )}
+        </section>
+        <section>
+          <h2>Make Kroger misbehave</h2>
+          <form method="post" action="/simulate/mode" class="inline">
+            <select name="mode" aria-label="How Kroger behaves">
+              {Object.entries(MODES).map(([value, label]) => (
+                <option value={value} selected={value === p.mode}>{label}</option>
+              ))}
+            </select>
+            <button class="quiet">Set</button>
+          </form>
+          <p class="hint">This applies to everyone using the test site.</p>
+        </section>
+        <section>
+          <h2>Or anything else</h2>
+          <form method="post" action="/simulate/scan" enctype="multipart/form-data" class="card stack">
+            <label>
+              Any barcode or QR code text
+              <input name="code" placeholder="Empty means no readable barcode" maxlength={512} autocomplete="off" />
+            </label>
+            <label>
+              When
+              <select name="age">
+                <option value="0">Just now</option>
+                <option value="300">5 minutes ago, while Wi-Fi was down</option>
+                <option value="7200">2 hours ago, while Wi-Fi was down</option>
+              </select>
+            </label>
+            <label>
+              Photo it takes, a JPEG under 1 MB (optional)
+              <input type="file" name="photo" accept="image/jpeg" />
+            </label>
+            <button>Scan</button>
+          </form>
+        </section>
+        <section>
+          <h2>Scanner and tools</h2>
+          <div class="card">
+            <p>
+              {p.scanner.name}: ignores repeats for {p.scanner.settings.cooldown_s} s, sees items within{" "}
+              {p.scanner.settings.present_mm} mm, takes a photo after {p.scanner.settings.photo_after_ms} ms, sound{" "}
+              {p.scanner.settings.sound ? "on" : "off"}. <a href={`/scanners/${p.scanner.id}`}>Change these</a>
+            </p>
+            <div class="actions">
+              <Post action="check-in" label="Check in" kind="quiet" />
+              <Post action="job" label="Run the 5-minute job now" kind="quiet" />
+            </div>
+            <small>The job retries scans that are waiting for Kroger. It also runs by itself.</small>
+            <Confirm label="Start over" question="This clears your household's scans, items and pretend cart. The scanner stays paired." action="/simulate/start-over" yes="Clear everything" />
+          </div>
+        </section>
       </div>
-      <p class="hint">The job retries scans that are waiting for Kroger. It also runs by itself.</p>
-    </section>
+    </div>
   </>
 );
 
@@ -212,10 +229,11 @@ simulate.get("/", async (c) => {
     return page(
       c,
       "Simulate",
-      <>
-        <p>Start with a pretend scanner. It pairs with your household and sends scans the same way a real one does.</p>
-        <Post action="pair" label="Pair a pretend scanner" />
-      </>,
+        <div class="narrow card">
+          <p>It pairs with your household and sends scans the same way a real one does.</p>
+          <Post action="pair" label="Pair a pretend scanner" />
+        </div>,
+      { lead: "Start with a pretend scanner." },
     );
   }
   const household = c.var.user.household_id;
@@ -232,6 +250,7 @@ simulate.get("/", async (c) => {
       answer={scan && <Answer result={c.req.query("result") ?? ""} scan={scan} photo={c.req.query("photo")} />}
     />,
     {
+      lead: "Hold something up to the pretend scanner and see what happens.",
       notice: error
         ? `The site answered with error ${error}.${error === "429" ? " That's too many scans in a minute. A real scanner would try again." : ""}`
         : DONE[c.req.query("done") ?? ""],
@@ -304,13 +323,13 @@ simulate.get("/kroger-sign-in", (c) => {
   return page(
     c,
     "Pretend Kroger sign-in",
-    <>
+    <div class="narrow card">
       <p>On the live site, this is Kroger's own sign-in page.</p>
       <div class="actions">
         <a class="button" href={to({ code: c.var.user.household_id })}>Allow</a>
         <a class="button quiet" href={to({ error: "access_denied" })}>Refuse</a>
       </div>
-    </>,
+    </div>,
   );
 });
 
@@ -330,12 +349,13 @@ function markAsTest(req: Request, res: Response): Response {
     return res;
   }
   if (!res.headers.get("Content-Type")?.startsWith("text/html")) return res;
-  const current = new URL(req.url).pathname === "/simulate" ? ' aria-current="page"' : "";
+  const current = new URL(req.url).pathname === "/simulate";
+  const tab = String(<Tab href="/simulate" label="Simulate" icon="simulate" current={current} />);
   res = new HTMLRewriter()
-    .on("nav", { element: (e) => void e.append(`<a href="/simulate"${current}>Simulate</a>`, { html: true }) })
-    .on("main", {
+    .on("nav", { element: (e) => void e.append(tab, { html: true }) })
+    .on("body", {
       element: (e) =>
-        void e.prepend('<p class="notice"><strong>Test site.</strong> Nothing here reaches a real Kroger cart.</p>', { html: true }),
+        void e.prepend('<p class="test-site"><strong>Test site.</strong> Nothing here reaches a real Kroger cart.</p>', { html: true }),
     })
     .transform(res);
   res.headers.set("X-Robots-Tag", "noindex");
