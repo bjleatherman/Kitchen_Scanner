@@ -813,7 +813,12 @@ describe("accounts", () => {
     expect(mayUse(listed, "ann@example.com")).toBe(true);
     expect(mayUse(listed, "eve@example.com")).toBe(false);
     expect(mayUse(listed, "n@example.com")).toBe(false);
-    expect(mayUse({ ...env, SITE_URL: "https://grocery-scanner.app" }, "eve@example.com")).toBe(true);
+    const live = { ...env, SITE_URL: "https://grocery-scanner.app" };
+    expect(mayUse(live, "eve@example.com")).toBe(true);
+    // The list alone is enough.
+    expect(mayUse({ ...live, ALLOWED_EMAILS: "ann@example.com" }, "ann@example.com")).toBe(true);
+    expect(mayUse({ ...live, ALLOWED_EMAILS: "ann@example.com" }, "eve@example.com")).toBe(false);
+    expect(mayUse({ ...live, ALLOWED_EMAILS: "" }, "eve@example.com")).toBe(false);
   });
 
   test("a private site refuses a stranger's Google account, and ends the session of someone taken off the list", async () => {
