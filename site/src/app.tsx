@@ -18,7 +18,7 @@ import {
   type Picked, type Scan,
 } from "./scans";
 import {
-  chosenModels, cleanReading, fullName, queueReading, readPhoto, searchWords, sawProduct, type Reading,
+  chooseReaders, cleanReading, fullName, loadAi, queueReading, readPhoto, READING_STATE, removeKey, saveClaudeKey, searchWords, sawProduct, type Reading,
 } from "./photo-reader";
 import { createPairingCode, listScanners, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
 import {
@@ -26,7 +26,7 @@ import {
 } from "./stock";
 import { Page, type Flash, type PageOptions } from "./ui";
 import {
-  DeleteAccount, EditItem, EditScanner, headline, Identify, InviteLink, Items, Join, List, PairingCode, scannerLead, Scans,
+  DeleteAccount, EditItem, EditScanner, headline, Identify, InviteLink, Items, Join, List, PairingCode, PhotoReading, scannerLead, Scans,
   Settings, SignIn, StorePage, Summary, type Clock, type HomeData, type ItemRow, type ListRow, type ScanRow,
 } from "./views";
 
@@ -142,7 +142,8 @@ const SHARED_PHOTO = `WHERE p.household_id = s.household_id
 const SCAN_ROWS = `
   SELECT s.*, COALESCE(i.name, c.name) AS item_name, i.details, c.image_url,
     (SELECT p.scan_id FROM scan_photos p ${SHARED_PHOTO}) AS photo_id,
-    (SELECT p.state FROM photo_readings p ${SHARED_PHOTO}) AS reading_state,
+    (SELECT p.problem FROM photo_readings p ${SHARED_PHOTO}) AS reading_problem,
+    (SELECT ${READING_STATE} FROM photo_readings p ${SHARED_PHOTO}) AS reading_state,
     (SELECT p.reading FROM photo_readings p ${SHARED_PHOTO}) AS reading
   FROM scans s
   LEFT JOIN items i ON i.household_id = s.household_id AND i.gtin = s.gtin
@@ -184,7 +185,7 @@ app.get("/live", async (c) => {
          LEFT JOIN kroger_store k ON k.household_id = s.household_id
          LEFT JOIN stock t ON t.location_id = k.location_id AND t.product_id = s.product_id) AS scans,
        (SELECT group_concat(scan_id || state) FROM
-         (SELECT scan_id, state FROM photo_readings WHERE household_id = ? ORDER BY created_at DESC LIMIT 20)) AS readings`,
+         (SELECT p.scan_id, ${READING_STATE} AS state FROM photo_readings p WHERE household_id = ? ORDER BY created_at DESC LIMIT 20)) AS readings`,
   ).bind(household(c), household(c), household(c)).first();
   return c.json(row);
 });
@@ -223,7 +224,7 @@ app.get("/scans/:id", async (c) => {
     "What is this?",
     <Identify
       scan={scan}
-      canRead={chosenModels(c.env).length > 0}
+      canRead={(await loadAi(c.env, household(c))).readers.length > 0}
       waiting={waiting ?? 1}
       picker={{ action: `/scans/${scan.id}/pick`, button: "Add", query, ...(await search(c, query, await getStore(c.env, household(c)))) }}
     />,
@@ -475,6 +476,7 @@ app.get("/settings", async (c) =>
       scanners={await listScanners(c.env, household(c))}
       kroger={await krogerStatus(c.env, household(c))}
       store={await getStore(c.env, household(c))}
+      ai={await loadAi(c.env, household(c))}
       members={await members(c.env, household(c))}
       me={c.var.user.id}
       clock={clock(c)}
@@ -484,6 +486,34 @@ app.get("/settings", async (c) =>
 );
 
 const toSettings = { back: { href: "/settings", label: "Settings" } };
+
+const photoReading = async (c: Ctx, error?: string) =>
+  page(c, "Photo reading", <PhotoReading ai={await loadAi(c.env, household(c))} />, {
+    ...toSettings, notice: error, lead: "When a barcode is unknown, an AI reads the package in the scanner's photo.",
+  });
+
+app.get("/settings/photos", (c) => photoReading(c));
+app.post("/settings/photos", async (c) => {
+  const first = await text(c, "first");
+  const off = first === "off";
+  await chooseReaders(await loadAi(c.env, household(c)), off ? [] : [first, await text(c, "backup")]);
+  flash(c, { text: off ? "Saved. Photos are no longer read." : "Saved. The next photo uses this." });
+  return c.redirect("/settings/photos", 303);
+});
+app.post("/settings/photos/claude", async (c) => {
+  const { success } = await c.env.LIMIT_SEARCH.limit({ key: `ai-key:${household(c)}` });
+  const error = success
+    ? await saveClaudeKey(c.env, household(c), await text(c, "key", 400))
+    : "That's a lot of tries. Try again in a minute.";
+  if (error) return photoReading(c, error);
+  flash(c, { text: "The key works. Now choose your models." });
+  return c.redirect("/settings/photos", 303);
+});
+app.post("/settings/photos/claude/remove", async (c) => {
+  await removeKey(c.env, household(c), "Claude");
+  flash(c, { text: "Key removed." });
+  return c.redirect("/settings/photos", 303);
+});
 
 app.get("/store", async (c) => {
   const zip = (c.req.query("zip") ?? "").trim();

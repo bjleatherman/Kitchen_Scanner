@@ -25,7 +25,7 @@ openssl rand -hex 32                 # makes a key for encrypting Kroger logins
 npx wrangler secret put TOKEN_KEY    # paste the key here
 ```
 
-Keep a private copy of `TOKEN_KEY`: if it changes, everyone has to connect Kroger again.
+Keep a private copy of `TOKEN_KEY`: if it changes, everyone has to connect Kroger and add their AI key again.
 
 The address `grocery-scanner.app` is already set in `wrangler.jsonc`. To use another one, change both `routes` and `SITE_URL`.
 

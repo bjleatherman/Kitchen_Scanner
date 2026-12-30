@@ -5,7 +5,7 @@ SITE_URL=http://localhost:8787
 # Lets you sign in as any email without Google. Works only while SITE_URL is localhost.
 DEV_LOGIN=true
 
-# Encrypts saved Kroger logins. Fine for local use; the live site needs its own secret one.
+# Encrypts saved Kroger logins and AI keys. Fine for local use; the live site needs its own secret one.
 TOKEN_KEY=0000000000000000000000000000000000000000000000000000000000000000
 
 # From your app on developer.kroger.com. The site runs without them; Kroger is just skipped.
@@ -15,6 +15,3 @@ KROGER_CLIENT_SECRET=
 # Only needed to try real Google sign-in locally.
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
-
-# Optional: lets Claude read product photos. See docs/photo-reading.md.
-ANTHROPIC_API_KEY=

@@ -1,6 +1,7 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env as rawEnv } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { decrypt } from "../src/crypto";
 import type { Env } from "../src/env";
 import worker from "../src/index";
 import testSite from "../src/test-site";
@@ -15,6 +16,7 @@ const READ = {
   brand: "Bush's Best", product: "Black Beans", variety: "Low Sodium", size: "15 oz (425 g)", pack_count: "",
   category: "canned beans", other: "organic", unsure: "",
 };
+const KEY = "sk-ant-api03-pretend-key-WXYZ";
 const NOTHING = { ...cleanReading({}), unsure: "Too blurry" };
 
 let asked: { model: string; input: any }[];
@@ -51,6 +53,7 @@ const page = async (path: string) => {
   return (await res.text()).replaceAll("&#39;", "'");
 };
 const post = (path: string, form: Record<string, string> = {}) => call(path, { method: "POST", body: new URLSearchParams(form) });
+const addKey = (key = KEY) => post("/settings/photos/claude", { key });
 
 let nextId = 0;
 async function scan(code: string | null, extra: Record<string, unknown> = {}) {
@@ -77,7 +80,13 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.host === "api.anthropic.com") {
-      claudeAsked.push({ body: JSON.parse(String(init?.body)), key: new Headers(init?.headers).get("Authorization") });
+      const key = new Headers(init?.headers).get("Authorization");
+      if (url.pathname === "/v1/models") {
+        return key === `Bearer ${KEY}`
+          ? Response.json({ data: [], has_more: false, first_id: null, last_id: null })
+          : Response.json({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }, { status: 401 });
+      }
+      claudeAsked.push({ body: JSON.parse(String(init?.body)), key });
       return claude();
     }
     if (url.pathname.endsWith("/token")) return Response.json({ access_token: "app", expires_in: 1800 });
@@ -155,12 +164,16 @@ describe("choosing models", () => {
     await photo(without.id);
     expect(claudeAsked).toHaveLength(0);
     expect(await reading(without.id)).toMatchObject({ state: "waiting" });
-    expect(await page(`/scans/${without.id}`)).toContain("Reading the photo");
+    const stuck = await page(`/scans/${without.id}`);
+    expect(stuck).not.toContain("Reading the photo");
+    expect(stuck).toContain("Gemma 4: Cloudflare's free AI allowance for today is used up");
+    expect(stuck).toContain("Read the photo again");
+    expect(await (await call("/live")).text()).toContain(`${without.id}stuck`);
 
-    env.ANTHROPIC_API_KEY = "test-key";
+    await addKey();
     const failed = await scan(null);
     await photo(failed.id);
-    expect(claudeAsked[0]).toMatchObject({ key: "Bearer test-key", body: { model: "claude-haiku-5-5" } });
+    expect(claudeAsked[0]).toMatchObject({ key: `Bearer ${KEY}`, body: { model: "claude-haiku-5-5" } });
     expect(await reading(failed.id)).toMatchObject({ state: "done", reader: "claude-haiku v1" });
 
     gemma = () => chat(NOTHING); // already parsed, as some models return it
@@ -184,6 +197,17 @@ describe("choosing models", () => {
     expect(await reading(id)).toMatchObject({ state: "done" });
   });
 
+  test("a photo shows as being read until the try ends, or is cut off", async () => {
+    const { id } = await scan(null);
+    await photo(id);
+    const set = (updated: number) =>
+      env.DB.prepare("UPDATE photo_readings SET state = 'waiting', reading = NULL, updated_at = ?").bind(updated).run();
+    await set(Date.now());
+    expect(await page(`/scans/${id}`)).toContain(`data-reading="${id}"`);
+    await set(Date.now() - 90_000);
+    expect(await page(`/scans/${id}`)).toContain("Read the photo again");
+  });
+
   test("a household can't use more than its share in a day", async () => {
     const { id } = await scan(null);
     await photo(id);
@@ -195,8 +219,8 @@ describe("choosing models", () => {
   });
 
   test("a Claude answer that was cut off is not used", async () => {
-    env.ANTHROPIC_API_KEY = "test-key";
-    env.PHOTO_READERS = "claude-haiku";
+    await addKey();
+    await post("/settings/photos", { first: "claude-haiku", backup: "" });
     claude = () => claudeSays(JSON.stringify(READ), "max_tokens");
     const { id } = await scan(null);
     await photo(id);
@@ -204,8 +228,86 @@ describe("choosing models", () => {
   });
 });
 
+describe("photo reading in Settings", () => {
+  const savedKey = () => env.DB.prepare("SELECT * FROM ai_keys").first<any>();
+  const readBy = async () => {
+    const { id } = await scan(null);
+    await photo(id);
+    return (await reading(id))?.reader ?? null;
+  };
+
+  test("a key is checked, stored encrypted, and never shown", async () => {
+    expect(await page("/settings/photos")).toMatch(/value="claude-opus"[^>]*disabled/);
+    expect(await (await addKey("sk-ant-api03-wrong-key-0000")).text()).toContain("didn&#39;t accept this key");
+    expect(await (await addKey("hello")).text()).toContain("doesn&#39;t look like");
+    expect(await (await addKey("sk-ant-oat01-subscription-token")).text()).toContain("subscription");
+    expect(await savedKey()).toBeNull();
+
+    expect((await addKey(` ${KEY} `)).headers.get("Location")).toBe("/settings/photos");
+    const row = await savedKey();
+    expect(row).toMatchObject({ company: "Claude", ending: "WXYZ", problem: null });
+    expect(JSON.stringify(row)).not.toContain("pretend");
+    for (const path of ["/settings", "/settings/photos"]) expect(await page(path)).not.toContain("pretend-key");
+    expect(await page("/settings/photos")).toContain("ends in WXYZ");
+    expect(await page("/settings/photos")).not.toMatch(/value="claude-opus"[^>]*disabled/);
+  });
+
+  test("the test site never encrypts a real key with its public stand-in for TOKEN_KEY", async () => {
+    env = { ...env, TOKEN_KEY: undefined, PRIVATE_SITE: "true" };
+    const onTest = (init?: RequestInit) => call("/settings/photos" + (init ? "/claude" : ""), init, testSite as typeof worker);
+    await onTest({ method: "POST", body: new URLSearchParams({ key: KEY }) });
+    expect(await (await onTest()).text()).toContain("ends in WXYZ");
+    const { key, household_id } = await savedKey();
+    await expect(decrypt({ ...env, TOKEN_KEY: "0".repeat(64) }, household_id, key)).rejects.toThrow();
+  });
+
+  test("the chosen models are used in order, and Off reads nothing", async () => {
+    await post("/settings/photos", { first: "claude-opus", backup: "gemma-4" }); // no key yet, so only the backup counts
+    expect(await readBy()).toBe("gemma-4 v1");
+    await addKey();
+    await post("/settings/photos", { first: "claude-opus", backup: "gemma-4" });
+    expect(await page("/settings")).toContain("Claude Opus 5.6, then Gemma 4");
+    expect(await readBy()).toBe("claude-opus v1");
+    await post("/settings/photos", { first: "off", backup: "gemma-4" });
+    expect(await readBy()).toBeNull();
+    expect(await page("/settings/photos")).toMatch(/value="off" checked/);
+  });
+
+  test("removing the key falls back to the site's own choice", async () => {
+    await addKey();
+    await post("/settings/photos", { first: "claude-opus", backup: "" });
+    await post("/settings/photos/claude/remove");
+    expect(await savedKey()).toBeNull();
+    expect(await readBy()).toBe("gemma-4 v1");
+  });
+
+  test("running out of credits is shown until Claude answers again", async () => {
+    await addKey();
+    await post("/settings/photos", { first: "claude-haiku", backup: "gemma-4" });
+    claude = () => Response.json(
+      { type: "error", error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API." } }, { status: 400 });
+    expect(await readBy()).toBe("gemma-4 v1");
+    expect(await page("/settings")).toContain("out of credits");
+    claude = () => claudeSays(JSON.stringify(READ));
+    expect(await readBy()).toBe("claude-haiku v1");
+    expect(await page("/settings")).not.toContain("out of credits");
+  });
+
+  test("another household can't use the key", async () => {
+    await addKey();
+    const signedIn = await call("/auth/dev", { method: "POST", body: new URLSearchParams({ email: "bob@example.com" }) });
+    cookie = signedIn.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    const html = await page("/settings/photos");
+    expect(html).not.toContain("WXYZ");
+    expect(html).toMatch(/value="claude-haiku"[^>]*disabled/);
+    await post("/settings/photos/claude/remove");
+    expect(await savedKey()).toMatchObject({ ending: "WXYZ" });
+  });
+});
+
 test("one photo can be compared across models on the test site, and is not saved", async () => {
-  env = { ...env, ANTHROPIC_API_KEY: "test-key", PRIVATE_SITE: "true" };
+  env = { ...env, PRIVATE_SITE: "true" };
+  await addKey();
   const form = new FormData();
   form.set("photo", new File([JPEG], "a.jpg", { type: "image/jpeg" }));
   for (const m of ["gemma-4", "claude-haiku", "claude-opus", "made-up"]) form.append("model", m);

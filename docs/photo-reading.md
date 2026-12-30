@@ -10,39 +10,38 @@ With a distance sensor, the photo comes early once the package has been turned a
 
 ## Choosing the AI
 
-`PHOTO_READERS` in `site/wrangler.jsonc` lists the models to try, in order. The next one is used if a model fails, or sees no product. It appears twice: once for the live site and once for the test site.
+In the site's **Settings**, open **Photo reading**. Pick the first choice and a backup, which is used when the first one fails or sees no product. The choice belongs to your household and applies from the next photo.
 
-| Name | Model | Needs | Rough cost of a photo |
+| Model | Runs on | Needs | Rough cost of 1,000 photos |
 | --- | --- | --- | --- |
-| `gemma-4` | Gemma 4, on Cloudflare | Nothing | $0.0002, or free within the daily allowance |
-| `qwen-3.8` | Qwen 3.8, on Cloudflare | Nothing | $0.001, or free within the daily allowance |
-| `claude-haiku` | Claude Haiku 5.5 | API key | $0.0004 |
-| `claude-sonnet` | Claude Sonnet 5.6 | API key | $0.007 |
-| `claude-opus` | Claude Opus 5.6 | API key | $0.015 |
+| Gemma 4 | Cloudflare | Nothing | $0.20, or free within the daily allowance |
+| Qwen 3.8 | Cloudflare | Nothing | $1, or free within the daily allowance |
+| Claude Haiku 5.5 | Anthropic | API key | $0.40 |
+| Claude Sonnet 5.6 | Anthropic | API key | $7 |
+| Claude Opus 5.6 | Anthropic | API key | $15 |
 
 The costs are estimates from list prices on 2026-12-29. Cloudflare gives every account 10,000 units a day, which is roughly 300 photos with Gemma 4 or 30 with Qwen 3.8. On the free plan, reading stops for the day after that.
 
 To compare them on a real photo, open **Simulate** on the test site, then **Compare photo readers**.
 
+Until a household chooses, it uses `PHOTO_READERS` in `site/wrangler.jsonc`: Gemma 4, then Claude Haiku if there is a key, then Qwen 3.8.
+
 ## Turning on Claude
 
-Claude needs an API key from <https://platform.claude.com>, which is billed separately. A claude.ai subscription can't be used by an app. In the `site` folder:
+1. At <https://platform.claude.com>, add credits and create an API key. This is billed separately, and a claude.ai subscription can't be used by an app.
+2. In **Settings**, **Photo reading**, paste the key. The site checks it with Anthropic, which costs nothing.
 
-```sh
-npx wrangler secret put ANTHROPIC_API_KEY --env test
-npx wrangler secret put ANTHROPIC_API_KEY --env=
-```
-
-The first is for the test site and the second for the live site. Without a key, the Claude models are skipped. With the settings as they are, adding the key makes Claude Haiku the backup for Gemma 4. To put it first, change `PHOTO_READERS` to `claude-haiku,gemma-4`.
+Each household has its own key, stored encrypted and never shown again. The secret that encrypts it is `TOKEN_KEY`, or on a test site without one, Google's client secret. If that secret changes, add the key again. The test site and the live site keep separate ones. If Anthropic later refuses the key or the credits run out, Settings says so, and the backup model reads the photos meanwhile. The older `ANTHROPIC_API_KEY` secret is no longer used and can be deleted.
 
 ## Changing what it looks for
 
-The instructions and the list of details are in `site/src/photo-reader/prompt.ts`, and every model gets the same ones. Bump `PROMPT_VERSION` when you change them. To add a model, add a line to `models.ts` in the same folder.
+The instructions and the list of details are in `site/src/photo-reader/prompt.ts`, and every model gets the same ones. Bump `PROMPT_VERSION` when you change them. To add a model, add a line to `models.ts` in the same folder, and it appears in Settings.
 
 ## Limits and safety
 
 - Each household can have 60 photos read a day.
-- A failed photo is tried 3 times, about 5 minutes apart. After that, use **Read the photo again** or type it in.
+- A failed photo is tried 3 times, about 5 minutes apart. The item's page says why it failed, and **Read the photo again** tries at once.
+- Every failure is also in the Worker's logs in Cloudflare's dashboard, as `could not read a photo`.
 - Text on a package can't give the AI instructions that matter: its answer is only ever used as short, plain text in a form that a person checks.
 - The photo goes to the company that runs the model. It is deleted from the site once the item is dealt with, or after 30 days.
-- `npm run dev` runs without a Cloudflare login, so Cloudflare's models don't answer there. Claude's do, with a key in `.dev.vars`.
+- `npm run dev` runs without a Cloudflare login, so Cloudflare's models don't answer there. Claude's do, with a key added in Settings.

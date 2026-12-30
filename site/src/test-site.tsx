@@ -4,7 +4,7 @@ import type { Child } from "hono/jsx";
 import { app, page } from "./app";
 import { Button, Confirm, Icon, Tab, Thumb } from "./ui";
 import type { App, Ctx, Env } from "./env";
-import { isReady, MODELS, readWith, sawProduct, type Read } from "./photo-reader";
+import { explain, isReady, loadAi, MODELS, readWith, sawProduct, type Ai, type Read } from "./photo-reader";
 import { krogerStatus } from "./kroger";
 import {
   getMode, MODES, PRODUCTS, readCart, setMode, startOver, withPretendKroger, type CartRow, type Mode,
@@ -333,7 +333,7 @@ type Compared = { name: string } & ({ read: Read } | { error: string });
 
 const money = (dollars: number) => (dollars === 0 ? "cost not reported" : `$${dollars.toFixed(5)}`);
 
-const Compare = ({ env, results, error }: { env: Env; results?: Compared[]; error?: string }) => (
+const Compare = ({ ai, results, error }: { ai: Ai; results?: Compared[]; error?: string }) => (
   <>
     <form method="post" action="/simulate/photo" enctype="multipart/form-data" class="card stack">
       {error && <p class="unsure" role="status">{error}</p>}
@@ -346,12 +346,12 @@ const Compare = ({ env, results, error }: { env: Env; results?: Compared[]; erro
         <legend>Models to ask</legend>
         {Object.entries(MODELS).map(([name, m]) => (
           <label class="choice">
-            <input type="checkbox" name="model" value={name} checked={isReady(env, m)} disabled={!isReady(env, m)} />
+            <input type="checkbox" name="model" value={name} checked={isReady(ai, m)} disabled={!isReady(ai, m)} />
             <span class="grow">{m.label}<small>{m.company === "Claude" ? "Paid, by API key" : "Cloudflare, within its free daily allowance"}</small></span>
           </label>
         ))}
       </fieldset>
-      {!env.ANTHROPIC_API_KEY && <small>To compare Claude too, add the ANTHROPIC_API_KEY secret to this site. See docs/photo-reading.md.</small>}
+      {!ai.keys.Claude && <small>To compare Claude too, <a href="/settings/photos#claude">add a key</a>.</small>}
       <button>Compare</button>
     </form>
     {results && (
@@ -377,14 +377,14 @@ const Compare = ({ env, results, error }: { env: Env; results?: Compared[]; erro
             </li>
           ))}
         </ul>
-        <p class="hint">Costs are at list price. Cloudflare's first 10,000 units a day are free. To change which model the scanner's photos use, see PHOTO_READERS in site/wrangler.jsonc.</p>
+        <p class="hint">Costs are at list price. Cloudflare's first 10,000 units a day are free. <a href="/settings/photos">Choose which one reads your scanner's photos</a>.</p>
       </section>
     )}
   </>
 );
 
-const comparePage = (c: Ctx, props: { results?: Compared[]; error?: string } = {}) =>
-  page(c, "Compare photo readers", <Compare env={c.env} {...props} />, {
+const comparePage = async (c: Ctx, props: { results?: Compared[]; error?: string } = {}) =>
+  page(c, "Compare photo readers", <Compare ai={await loadAi(c.env, c.var.user.household_id)} {...props} />, {
     back: { href: "/simulate", label: "Simulate" }, lead: "The same photo, read by each AI model.",
   });
 
@@ -395,16 +395,17 @@ simulate.post("/photo", async (c) => {
   const jpeg = photo instanceof File ? new Uint8Array(await photo.arrayBuffer()) : new Uint8Array();
   if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return comparePage(c, { error: "That isn't a JPEG photo." });
   if (jpeg.length > 4_000_000) return comparePage(c, { error: "That photo is over 4 MB." });
+  const ai = await loadAi(c.env, c.var.user.household_id);
   const names = [form.model].flat().filter((n): n is string =>
-    typeof n === "string" && Object.hasOwn(MODELS, n) && isReady(c.env, MODELS[n]!));
+    typeof n === "string" && Object.hasOwn(MODELS, n) && isReady(ai, MODELS[n]!));
   if (!names.length) return comparePage(c, { error: "Choose at least one model." });
   const { success } = await c.env.LIMIT_SEARCH.limit({ key: `compare:${c.var.user.household_id}` });
   if (!success) return comparePage(c, { error: "That's a lot of photos. Try again in a minute." });
   const results = await Promise.all(names.map(async (name): Promise<Compared> => {
     try {
-      return { name, read: await readWith(c.env, name, jpeg, 60_000) };
+      return { name, read: await readWith(ai, name, jpeg, 60_000) };
     } catch (e) {
-      return { name, error: e instanceof Error ? e.message : String(e) };
+      return { name, error: explain(e) };
     }
   }));
   return comparePage(c, { results });
@@ -456,6 +457,6 @@ function markAsTest(req: Request, res: Response): Response {
 }
 
 export default {
-  fetch: async (req, env, ctx) => markAsTest(req, await app.fetch(req, withPretendKroger(env), ctx)),
-  scheduled: (_event, env, ctx) => ctx.waitUntil(runScheduled(withPretendKroger(env))),
+  fetch: async (req, env, ctx) => markAsTest(req, await app.fetch(req, await withPretendKroger(env), ctx)),
+  scheduled: (_event, env, ctx) => ctx.waitUntil(withPretendKroger(env).then(runScheduled)),
 } satisfies ExportedHandler<Env>;
