@@ -7,6 +7,18 @@ export const MAX_PHOTO = 1_000_000;
 
 export const isJpeg = (b: Uint8Array) => b.length <= MAX_PHOTO && b[0] === 0xff && b[1] === 0xd8;
 
+/** What one household's pictures may take up together. The whole database holds 500 MB on Cloudflare's free plan. */
+export const MAX_STORED = 50_000_000;
+
+/** Whether a household can keep another picture of this size. */
+export async function hasRoom(env: Env, household: string, bytes: number, limit = MAX_STORED): Promise<boolean> {
+  const used = await env.DB.prepare(
+    `SELECT COALESCE(SUM(n), 0) AS n FROM (${["scan_photos", "barcode_photos", "item_photos"]
+      .map((t) => `SELECT SUM(LENGTH(jpeg)) AS n FROM ${t} WHERE household_id = ?1`).join(" UNION ALL ")})`,
+  ).bind(household).first<number>("n");
+  return (used ?? 0) + bytes <= limit;
+}
+
 /** Needs `c` (catalog) and `k` (kroger_products). `t` is the table with household_id and gtin. */
 export const pictureOfItem = (t: string) => `COALESCE(k.image_url,
   (SELECT '/items/' || o.gtin || '/photo?v=' || o.created_at FROM item_photos o

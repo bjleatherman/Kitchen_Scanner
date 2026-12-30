@@ -53,14 +53,14 @@ export async function chooseReaders(ai: Ai, names: string[]): Promise<void> {
 }
 
 /** Checks a Claude key with Anthropic and saves it. Returns what is wrong with it, if anything. */
-export async function saveClaudeKey(env: Env, household: string, key: string): Promise<string | null> {
+export async function saveClaudeKey(env: Env, household: string, userId: string, key: string): Promise<string | null> {
   if (key.startsWith("sk-ant-oat")) return "That's a sign-in token for a Claude subscription. Apps need an API key.";
   if (!/^sk-ant-[\x21-\x7e]{10,300}$/.test(key)) return "That doesn't look like a Claude API key. It starts with sk-ant-.";
   const problem = await checkClaudeKey(key);
   if (problem) return problem;
   await env.DB.prepare(
-    `INSERT OR REPLACE INTO ai_keys (household_id, company, key, ending, added_at) VALUES (?, 'Claude', ?, ?, ?)`,
-  ).bind(household, await encrypt(vault(env), household, key), key.slice(-4), Date.now()).run();
+    `INSERT OR REPLACE INTO ai_keys (household_id, company, key, ending, added_at, added_by) VALUES (?, 'Claude', ?, ?, ?, ?)`,
+  ).bind(household, await encrypt(vault(env), household, key), key.slice(-4), Date.now(), userId).run();
   return null;
 }
 

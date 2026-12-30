@@ -1,8 +1,9 @@
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { fillInName, fillInPicture } from "./catalog";
 import type { Env } from "./env";
 import { queueReading, readPhoto } from "./photo-reader";
-import { isJpeg, MAX_PHOTO } from "./pictures";
+import { hasRoom, isJpeg, MAX_PHOTO } from "./pictures";
 import { getScan, receiveScan, wantsPhoto, type Scan, type ScanStatus } from "./scans";
 import { findByToken, noteSeen, pair, type Scanner } from "./scanners";
 import { warmStock } from "./stock";
@@ -29,6 +30,8 @@ const SCAN_ID = /^[0-9a-f]{32}$/;
 type Device = { Bindings: Env; Variables: { scanner: Scanner } };
 
 export const deviceApi = new Hono<Device>();
+
+deviceApi.use(bodyLimit({ maxSize: MAX_PHOTO, onError: (c) => c.json({ error: "too large" }, 413) }));
 
 // The only request a scanner can make before it has a token.
 deviceApi.post("/pair", async (c) => {
@@ -104,6 +107,7 @@ async function savePhoto(c: Context<Device>, table: "scan_photos" | "barcode_pho
   if (!isJpeg(jpeg)) {
     return c.json({ error: "not a JPEG" }, 400);
   }
+  if (!(await hasRoom(c.env, scan.household_id, jpeg.length))) return c.json({ error: "no room for more photos" }, 413);
   await c.env.DB.prepare(
     `INSERT OR REPLACE INTO ${table} (household_id, scan_id, jpeg, created_at) VALUES (?, ?, ?, ?)`,
   )

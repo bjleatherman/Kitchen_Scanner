@@ -178,7 +178,7 @@ describe("a barcode the scanner couldn't read", () => {
     return id;
   }
   const connectKroger = () => env.DB.prepare(
-    "INSERT INTO kroger_auth SELECT id, ?, ?, ?, 0, 0 FROM households",
+    "INSERT INTO kroger_auth SELECT id, ?, ?, ?, 0, 0, NULL FROM households",
   ).bind("x", "x", 0).run();
 
   test("both photos go to the AI, front first, and both are shown with the number and its product", async () => {
@@ -296,11 +296,40 @@ describe("choosing models", () => {
   test("a household can't use more than its share in a day", async () => {
     const { id } = await scan(null);
     await photo(id);
-    await env.DB.prepare("UPDATE photo_readings SET tries = 60").run();
+    await env.DB.prepare("UPDATE photo_counts SET photos = 60").run();
     const next = await scan(null);
     expect((await photo(next.id)).status).toBe(204);
     expect(asked).toHaveLength(1);
     expect(await page(`/scans/${next.id}`)).toContain("What is it?");
+  });
+
+  test("dealing with a scan doesn't give its reading back", async () => {
+    const photos = () => env.DB.prepare("SELECT photos FROM photo_counts").first("photos");
+    const { id } = await scan(null);
+    await photo(id);
+    await env.DB.prepare("UPDATE photo_counts SET photos = 59").run();
+    const second = await scan(null);
+    await photo(second.id);
+    expect(asked).toHaveLength(2);
+    await env.DB.prepare("DELETE FROM photo_readings").run();
+    const third = await scan(null);
+    await photo(third.id);
+    expect(asked).toHaveLength(2);
+    expect(await photos()).toBe(60);
+    // A new day starts over.
+    await env.DB.prepare("UPDATE photo_counts SET day = day - 1").run();
+    await photo((await scan(null)).id);
+    expect(asked).toHaveLength(3);
+    expect(await photos()).toBe(1);
+  });
+
+  test("a try by the 5-minute job counts too, even past the limit", async () => {
+    gemma = () => { throw new Error("down"); };
+    await photo((await scan(null)).id);
+    await env.DB.prepare("UPDATE photo_counts SET photos = 60").run();
+    await env.DB.prepare("UPDATE photo_readings SET updated_at = updated_at - 600000").run();
+    await runScheduled(env);
+    expect(await env.DB.prepare("SELECT photos FROM photo_counts").first("photos")).toBe(61);
   });
 
   test("a Claude answer that was cut off is not used", async () => {

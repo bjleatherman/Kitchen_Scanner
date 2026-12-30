@@ -123,6 +123,14 @@ export async function acceptInvite(env: Env, user: User, token: string): Promise
   return true;
 }
 
+/** Ends what a person brought or handed out: their Kroger login and AI key, and links that could let them back in. */
+const takeBack = (env: Env, household: string, userId: string) => [
+  env.DB.prepare("DELETE FROM kroger_auth WHERE household_id = ? AND added_by = ?").bind(household, userId),
+  env.DB.prepare("DELETE FROM ai_keys WHERE household_id = ? AND added_by = ?").bind(household, userId),
+  env.DB.prepare("DELETE FROM invites WHERE household_id = ?").bind(household),
+  env.DB.prepare("DELETE FROM pairing_codes WHERE household_id = ?").bind(household),
+];
+
 /** Takes someone out of a household and gives them a new, empty one. */
 export async function removeMember(env: Env, household: string, userId: string): Promise<void> {
   const list = await members(env, household);
@@ -131,9 +139,9 @@ export async function removeMember(env: Env, household: string, userId: string):
   await env.DB.batch([
     env.DB.prepare("INSERT INTO households (id, created_at) VALUES (?, ?)").bind(fresh, Date.now()),
     env.DB.prepare("UPDATE users SET household_id = ? WHERE id = ? AND household_id = ?").bind(fresh, userId, household),
-    // An invite they made could otherwise let them back in.
-    env.DB.prepare("DELETE FROM invites WHERE household_id = ?").bind(household),
-    env.DB.prepare("DELETE FROM pairing_codes WHERE household_id = ?").bind(household),
+    ...takeBack(env, household, userId),
+    // Two people can take each other out at the same moment.
+    deleteIfEmpty(env, household),
   ]);
 }
 
@@ -141,6 +149,7 @@ export async function removeMember(env: Env, household: string, userId: string):
 export async function deleteAccount(env: Env, user: User): Promise<void> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user.id),
+    ...takeBack(env, user.household_id, user.id),
     deleteIfEmpty(env, user.household_id),
   ]);
 }
