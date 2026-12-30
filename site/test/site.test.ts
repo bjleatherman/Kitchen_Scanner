@@ -589,6 +589,7 @@ describe("scanners", () => {
   });
 
   test("one that sends a scan is online, and an open page hears about it", async () => {
+    await board.scan(MILK); // before the first scan, the page shows setup steps instead
     await env.DB.prepare("UPDATE scanners SET last_seen = ?").bind(Date.now() - 3_600_000).run();
     expect(await ann.page("/")).toContain("Scanner offline");
     const live = async () => (await ann.get("/live")).json<{ online: number }>();
