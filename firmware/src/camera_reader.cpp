@@ -19,7 +19,9 @@ constexpr int STRIP_BYTES = MAX_WIDTH * 16 * 2;  // the decoder hands over 8 or 
 
 uint8_t *gray, *half, *strip;
 int width = 0, height = 0;
-QueueHandle_t reads;
+QueueHandle_t reads, setupCodes;
+bool forSetup = false;
+std::atomic<bool> running{false}, wanted{false};
 std::atomic<uint32_t> taken{0}, pictures{0}, lastMs{0}, unpackMs{0}, stripesMs{0}, blurMs{0}, sharpness{0};
 
 // Unpacks the camera's JPEG, keeping only the brightness.
@@ -116,8 +118,22 @@ decode::Read search(uint32_t turn) {
   return read;
 }
 
+void searchForSetup(uint32_t turn) {
+  const int w = width / 2, h = height / 2;
+  std::string found;
+  if (turn % 2) {
+    found = decode::setupCode(gray + (h / 2) * width + w / 2, w, h, width);
+  } else {
+    halve();
+    found = decode::setupCode(half, w, h, w);
+  }
+  if (found.empty()) return;
+  auto *sent = new std::string(found);
+  if (xQueueSend(setupCodes, &sent, 0) != pdTRUE) delete sent;
+}
+
 void run(void *) {
-  while (true) {
+  while (wanted) {
     camera_fb_t *frame = esp_camera_fb_get();
     if (!frame) {
       delay(100);
@@ -132,6 +148,11 @@ void run(void *) {
       sharpness = measureSharpness();
       adjustBrightness();
       try {
+        if (forSetup) {
+          searchForSetup(pictures++);
+          delay(1);
+          continue;
+        }
         const decode::Read found = search(pictures);
         if (!found.gtin.empty()) {
           Read read = {};
@@ -149,18 +170,44 @@ void run(void *) {
     }
     delay(1);
   }
+  running = false;
+  vTaskDelete(nullptr);
+}
+
+bool start() {
+  if (!gray) gray = static_cast<uint8_t *>(ps_malloc(MAX_WIDTH * MAX_HEIGHT));
+  if (!half) half = static_cast<uint8_t *>(ps_malloc(HALF_SIZE));
+  if (!strip) strip = static_cast<uint8_t *>(jpeg_calloc_align(STRIP_BYTES, 16));
+  if (!reads) reads = xQueueCreate(4, sizeof(Read));
+  if (!setupCodes) setupCodes = xQueueCreate(1, sizeof(std::string *));
+  if (!gray || !half || !strip || !reads || !setupCodes) return false;
+  wanted = running = true;
+  // Same core as loop(), because the other one has a watchdog that a long search would set off.
+  if (xTaskCreatePinnedToCore(run, "camera_reader", 40 * 1024, nullptr, 1, nullptr, 1) == pdPASS) return true;
+  running = false;
+  return false;
 }
 
 }  // namespace
 
-bool begin() {
-  gray = static_cast<uint8_t *>(ps_malloc(MAX_WIDTH * MAX_HEIGHT));
-  half = static_cast<uint8_t *>(ps_malloc(HALF_SIZE));
-  strip = static_cast<uint8_t *>(jpeg_calloc_align(STRIP_BYTES, 16));
-  reads = xQueueCreate(4, sizeof(Read));
-  if (!gray || !half || !strip || !reads) return false;
-  // Same core as loop(), because the other one has a watchdog that a long search would set off.
-  return xTaskCreatePinnedToCore(run, "camera_reader", 40 * 1024, nullptr, 1, nullptr, 1) == pdPASS;
+bool begin() { return start(); }
+
+bool beginSetup() {
+  forSetup = true;
+  return start();
+}
+
+bool nextSetup(std::string &code) {
+  std::string *found;
+  if (!setupCodes || xQueueReceive(setupCodes, &found, 0) != pdTRUE) return false;
+  code = *found;
+  delete found;
+  return true;
+}
+
+void stop() {
+  wanted = false;
+  while (running) delay(10);
 }
 
 bool next(Read &read) { return xQueueReceive(reads, &read, 0) == pdTRUE; }

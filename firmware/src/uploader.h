@@ -8,6 +8,10 @@
 // Sends scans to the site from its own task, so a slow network never delays the next scan.
 namespace uploader {
 
+// Trades a code from the site for this scanner's own token. For setup, before begin(). Waits for the
+// answer. Returns the HTTP status, or a negative number if the site could not be reached.
+int pair(const std::string &code, std::string &token);
+
 void begin();
 
 // Takes ownership of the photo. `code` is empty when no barcode could be read.

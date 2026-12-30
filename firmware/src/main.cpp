@@ -254,7 +254,7 @@ void setup() {
   std::string problem;
   const bool asked = saved::takeSetupRequest(problem);
   const saved::Config config = saved::load();
-  if (asked || config.ssid.empty() || (config.token.empty() && config.pairingCode.empty())) {
+  if (asked || config.ssid.empty() || config.token.empty()) {
     setup_portal::run(problem);
   }
 

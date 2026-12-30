@@ -80,10 +80,14 @@ pio run -e device -t upload && pio device monitor
 
 The same build goes on every scanner. Its lights blink blue until it is set up:
 
-1. On the site, open Settings and choose **Add a scanner** to get a code.
-2. On a phone, join the Wi-Fi network called **Kitchen Scanner** and fill in the page that opens.
+1. On your phone, open the site, then Settings, then **Add a scanner**. Enter your Wi-Fi name and password. The page puts them in a QR code with a pairing code, without sending them to the site.
+2. Hold the phone about 20 cm in front of the scanner's camera, or its scanner module. It beeps, joins your Wi-Fi and pairs. The page moves on by itself.
 
-To change the Wi-Fi or move the scanner to another account later, hold the BOOT button for 3 seconds.
+Amber lights and two low beeps mean it couldn't connect. Fix the details and show it the new code. To try the same code again, take the phone away for 3 seconds first.
+
+**If it won't read the code,** choose **Type a code instead** on that page. Join the Wi-Fi network called **Kitchen Scanner** and fill in the page that opens. The scanner tries the Wi-Fi and the code while you wait, and says what to fix if either is wrong.
+
+To change the Wi-Fi or move the scanner to another account later, hold the BOOT button for 3 seconds. If the router stops accepting the saved password after a restart, the scanner opens setup by itself and says so on the page.
 
 To test against your computer instead of the live site, start the site with `npm run dev -- --ip 0.0.0.0`, then use your computer's address:
 

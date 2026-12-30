@@ -10,6 +10,12 @@ namespace camera_reader {
 // Call after camera::begin(). Returns false if memory is short.
 bool begin();
 
+// Setup mode instead of begin(): looks only for the site's setup QR code.
+bool beginSetup();
+bool nextSetup(std::string &code);
+// Stops looking, and frees the memory that a secure connection needs. Waits for the last picture.
+void stop();
+
 struct Read {
   char gtin[15];
   bool sure;  // see decode.h
