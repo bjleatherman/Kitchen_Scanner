@@ -91,8 +91,11 @@
     ask();
   };
 
-  // Something was just added to the list, and there may be more. Browsers skip autofocus on a link with a #.
-  if (location.pathname === "/list" && location.search === "?added") $("#elsewhere input").focus({ preventScroll: true });
+  // Something was just added to the list, and there may be more. Going to the # in the address
+  // takes the focus away, so wait until that is done.
+  if (location.pathname === "/list" && location.search === "?added") {
+    addEventListener("load", () => setTimeout(() => $("#elsewhere input").focus({ preventScroll: true })));
+  }
 
   const pairing = $("[data-paired]");
   if (pairing) {
