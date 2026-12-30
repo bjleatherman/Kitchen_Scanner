@@ -10,6 +10,7 @@
 #include "config.h"
 #include "distance.h"
 #include "feedback.h"
+#include "firmware_version.h"
 #include "focus.h"
 #include "photo_countdown.h"
 #include "preview.h"
@@ -48,6 +49,7 @@ void setup() {
   Serial.begin(115200);
   feedback::begin();
   delay(2000);  // time for the computer to notice the port, so the first lines are not lost
+  firmware_version::print();
   // Shows whether the lights and buzzer are wired up: green, amber with two beeps, then red
   // with a long beep.
   Serial.println("Testing the lights and buzzer");
@@ -77,6 +79,7 @@ void setup() {
 }
 
 void loop() {
+  firmware_version::answerMonitor();
   static uint32_t lastReport = 0, lastPictures = 0;
   static std::string lastRead;
   camera_reader::Read read;
@@ -128,10 +131,12 @@ void loop() {
 // Prints every read, to check the scanner's range and speed before buying the other parts.
 void setup() {
   Serial.begin(115200);
+  firmware_version::print();
   scanner::begin();
 }
 
 void loop() {
+  firmware_version::answerMonitor();
   static uint32_t last = 0;
   std::string raw;
   if (scanner::read(raw)) {
@@ -248,6 +253,7 @@ static void watchBootButton() {
 
 void setup() {
   Serial.begin(115200);
+  firmware_version::print();
   pinMode(PIN_BOOT_BUTTON, INPUT_PULLUP);
   feedback::begin();
 
@@ -277,6 +283,7 @@ void setup() {
 }
 
 void loop() {
+  firmware_version::answerMonitor();
   watchBootButton();
 
 #ifdef CAMERA_READER

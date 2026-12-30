@@ -7,3 +7,4 @@ node_modules/
 .pio/
 .vscode/
 worker-configuration.d.ts
+latest-firmware.ts

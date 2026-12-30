@@ -13,6 +13,7 @@
 #include "camera.h"
 #include "camera_reader.h"
 #include "feedback.h"
+#include "firmware_version.h"
 #include "saved.h"
 #include "scanner.h"
 #include "setup_code.h"
@@ -272,6 +273,7 @@ void run(const std::string &why) {
   while (true) {
     dns.processNextRequest();
     server.handleClient();
+    firmware_version::answerMonitor();
     const Step now = step;
     watchForQr(now == Step::Form && now != shown);
     if (now != shown) {

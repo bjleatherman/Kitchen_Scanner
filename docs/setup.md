@@ -117,7 +117,7 @@ In the Cloudflare dashboard, open **Workers & Pages**, `kitchen-scanner`, **Sett
 | Root directory | `site` |
 | Build command | `npm run typecheck && npm test` |
 | Deploy command | `npx wrangler d1 migrations apply DB --remote && npx wrangler deploy` |
-| Watch paths, include | `site/*`, `shared/*` |
+| Watch paths, include | `site/*`, `shared/*`, `firmware/*` |
 
 Cloudflare's docs don't list database access among the permissions of the token it creates for builds. Under **My Profile**, **API Tokens**, edit that token and add **Account, D1, Edit**.
 
@@ -128,3 +128,5 @@ Secrets stay on the Worker, and deploys keep them. Everything under `vars` in `w
 **To undo a bad deploy**, open the Worker's **Deployments** page and roll back, then revert the change on `main`. This doesn't undo database changes.
 
 Scanners aren't updated automatically. Their firmware goes on over USB, as in step 5.
+
+**To see if a scanner is up to date,** open it under Settings on the site. It compares the board's code with the code on the site's branch when the site was last deployed, so `firmware/*` has to be in the watch paths above. Changes to the site alone don't make a scanner look outdated. Without the site, press **v** in the monitor to see what's on the board, and run `pio run -e camera -t latest` to see the newest on GitHub.
