@@ -744,17 +744,40 @@ export const scannerLead = (s: Scanner) => (
 
 export const PairingCode: FC<{ code: string; minutes: number; scanners: number }> = ({ code, minutes, scanners }) => (
   <div class="narrow">
-    <div class="card ticket">
-      <p class="code">{code}</p>
-      <small>Works once, within {minutes} minutes</small>
+    <form id="wifi" class="card stack" data-code={code} autocomplete="off" hidden>
+      <p>Plug in the scanner. A new one blinks blue. If yours doesn't, hold its BOOT button for 3 seconds.</p>
+      <label>Your Wi-Fi network<input name="ssid" maxlength={32} required autocapitalize="none" autocorrect="off" spellcheck={false} /></label>
+      <label>
+        Wi-Fi password
+        <input name="password" maxlength={63} autocapitalize="none" autocorrect="off" spellcheck={false} />
+        <small>It stays on this phone, and goes to the scanner in a QR code. This website never gets it.</small>
+      </label>
+      <button>Show QR code</button>
+    </form>
+    <div id="show-scanner" class="card ticket" hidden>
+      <canvas id="qr" role="img" aria-label="QR code for the scanner" />
+      <strong>Hold this up to the scanner's camera</strong>
+      <small>About 8 inches (20 cm) away. It beeps when it has read the code.</small>
+      <small>Amber lights and two low beeps mean it couldn't connect. Check the Wi-Fi name and password, then show it the new code.</small>
+      <button type="button" id="edit-wifi" class="button quiet">Change Wi-Fi details</button>
     </div>
-    <ol class="steps">
-      <li><span class="mark">1</span><div class="grow"><strong>Plug in the scanner</strong><small>A new one blinks blue. If yours doesn't, hold its BOOT button for 3 seconds.</small></div></li>
-      <li><span class="mark">2</span><div class="grow"><strong>Join its Wi-Fi on your phone</strong><small>The network is called Kitchen Scanner. A setup page opens. If it doesn't, go to http://192.168.4.1</small></div></li>
-      <li><span class="mark">3</span><div class="grow"><strong>Choose your home Wi-Fi</strong><small>Enter its password and the code above.</small></div></li>
-    </ol>
     <p class="waiting" data-paired={String(scanners)} hidden><span class="spinner" />Waiting for your scanner. This page moves on by itself.</p>
+    <details id="by-hand" open>
+      <summary>Type a code instead</summary>
+      <div class="narrow">
+        <div class="card ticket">
+          <p class="code">{code}</p>
+          <small>Works once, within {minutes} minutes</small>
+        </div>
+        <ol class="steps">
+          <li><span class="mark">1</span><div class="grow"><strong>Plug in the scanner</strong><small>A new one blinks blue. If yours doesn't, hold its BOOT button for 3 seconds.</small></div></li>
+          <li><span class="mark">2</span><div class="grow"><strong>Join its Wi-Fi on your phone</strong><small>The network is called Kitchen Scanner. A setup page opens. If it doesn't, go to http://192.168.4.1</small></div></li>
+          <li><span class="mark">3</span><div class="grow"><strong>Choose your home Wi-Fi</strong><small>Enter its password and the code above.</small></div></li>
+        </ol>
+      </div>
+    </details>
     <a class="button quiet" href="/settings">Done</a>
+    <script type="module" src="/pair.js" />
   </div>
 );
 

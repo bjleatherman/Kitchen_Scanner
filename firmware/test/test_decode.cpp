@@ -142,6 +142,14 @@ int main(int argc, char **) {
   check(blurry(covered, 0, .85, false).empty(), "bars hidden by a finger");
   check(blurry(std::string(95, '0'), 0, .85, false).empty(), "no barcode");
 
+  for (const double degrees : {0., 20., 180.}) {
+    const Picture p = square(SETUP_QR, 6, degrees, .3);
+    check(decode::setupCode(p.pixels.data(), p.width, p.height, p.width) == "KS1:ABCD-EFGH:My%20Home:pass%3Aword1", "setup QR");
+    check(squares(p).gtin.empty(), "a setup QR is not a product");
+  }
+  const Picture product = square(GS1_QR, 6, 0, .3);
+  check(decode::setupCode(product.pixels.data(), product.width, product.height, product.width).empty(), "a product QR is not for setup");
+
   if (argc > 1) {  // any argument: how much blur is too much, and how often a read is wrong
     std::mt19937 random(2);
     for (const double ppm : {1.5, 2., 3., 4.}) {

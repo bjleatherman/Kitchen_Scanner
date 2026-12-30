@@ -521,7 +521,7 @@ app.post("/scanners/new", async (c) =>
       minutes={PAIRING_MINUTES}
       scanners={(await listScanners(c.env, household(c))).length}
     />,
-    { ...toSettings, lead: "You'll type this code into the scanner's setup page." },
+    { ...toSettings, lead: "Your phone shows the scanner a QR code, so there's nothing to type on the scanner." },
   ),
 );
 app.get("/scanners/:id", async (c) => {

@@ -7,6 +7,7 @@
 #include "camera_reads.h"
 #include "photo_countdown.h"
 #include "scan_gate.h"
+#include "setup_code.h"
 #include "wifi_help.h"
 
 static int checks = 0, failures = 0;
@@ -257,6 +258,20 @@ static void testWifiHelp() {
   CHECK(explain(Trouble::Password, "Home", "secret12").find("space") == std::string::npos);
 }
 
+static void testSetupCode() {
+  SetupCode c;
+  CHECK(parseSetupCode("KS1:ABCD-EFGH:My%20Home%3A%C3%A9:p%25ss%3Aword", c));
+  CHECK(c.code == "ABCD-EFGH" && c.ssid == "My Home:\xC3\xA9" && c.password == "p%ss:word");
+  CHECK(parseSetupCode("KS1:ABCDEFGH:Cafe:", c) && c.password.empty());
+  for (const char *bad : {"", "KS1:", "KS1:ABCDEFGH", "KS1:ABCDEFGH:Home", "KS1::Home:x", "KS1:ABCDEFGH::x",
+                          "KS1:ABCDEFGH:Home:x:y", "KS1:ABCDEFGH:Ho%2:x", "KS1:ABCDEFGH:Ho%zz:x", "KS1:ABCDEFGH:Ho%00:x",
+                          "KS2:ABCDEFGH:Home:x", "https://example.com/01/00012345678905"}) {
+    CHECK(!parseSetupCode(bad, c));
+  }
+  CHECK(c.ssid == "Cafe");  // a bad code changes nothing
+  CHECK(!parseSetupCode("KS1:ABCDEFGH:" + std::string(33, 'a') + ":x", c));
+}
+
 int main(int argc, char **argv) {
   testBarcodes(argc > 1 ? argv[1] : "../shared/barcode-vectors.tsv");
   testDropsReadsWithNoItem();
@@ -269,6 +284,7 @@ int main(int argc, char **argv) {
   testCameraReads();
   testPhotoCountdown();
   testWifiHelp();
+  testSetupCode();
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

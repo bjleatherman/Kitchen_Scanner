@@ -10,8 +10,12 @@
 #include <atomic>
 #include <vector>
 
+#include "camera.h"
+#include "camera_reader.h"
 #include "feedback.h"
 #include "saved.h"
+#include "scanner.h"
+#include "setup_code.h"
 #include "setup_page.h"
 #include "uploader.h"
 #include "wifi_help.h"
@@ -84,18 +88,40 @@ Trouble join() {
   return last;
 }
 
+// Looks for the site's setup QR code, with whatever this build reads barcodes with.
+#ifdef CAMERA_READER
+bool cameraWorks = false;
+void startLooking() {
+  if (cameraWorks) camera_reader::beginSetup();
+}
+void stopLooking() {
+  if (cameraWorks) camera_reader::stop();
+}
+bool nextQr(std::string &text) { return cameraWorks && camera_reader::nextSetup(text); }
+#else
+void startLooking() {}
+void stopLooking() {}
+bool nextQr(std::string &text) { return scanner::read(text); }
+#endif
+
 void fail(const std::string &why, const char *where) {
   problem = why;
   field = where;
   step = Step::Form;
 }
 
+void failTrying(const std::string &why, const char *where) {
+  startLooking();
+  fail(why, where);
+}
+
 void tryIt(void *) {
+  stopLooking();
   const Trouble trouble = join();
   if (trouble != Trouble::None) {
     WiFi.disconnect();
     const bool wrongName = trouble == Trouble::NotFound || trouble == Trouble::Security;
-    fail(wifi_help::explain(trouble, ssid, password), wrongName ? "network" : trouble == Trouble::Password ? "password" : "");
+    failTrying(wifi_help::explain(trouble, ssid, password), wrongName ? "network" : trouble == Trouble::Password ? "password" : "");
     return vTaskDelete(nullptr);
   }
   saved::saveNetwork(ssid, password);
@@ -111,12 +137,12 @@ void tryIt(void *) {
     }
     if (status != 200 || token.empty()) {
       if (status == 429) {
-        fail("Too many tries. Wait a minute, then tap Connect again.", "");
+        failTrying("Too many tries. Wait a minute, then tap Connect again.", "");
       } else if (status > 0 && status < 500) {
         code.clear();
-        fail("The Wi-Fi works, but that pairing code is wrong or has expired. Get a new one from the website.", "code");
+        failTrying("The Wi-Fi works, but that pairing code is wrong or has expired. Get a new one from the website.", "code");
       } else {
-        fail("Joined " + ssid + ", but couldn't reach the website. Check that this Wi-Fi has internet, then try again.", "");
+        failTrying("Joined " + ssid + ", but couldn't reach the website. Check that this Wi-Fi has internet, then try again.", "");
       }
       return vTaskDelete(nullptr);
     }
@@ -149,18 +175,15 @@ void sendState() {
   if (now == Step::Done) doneSeen = true;
 }
 
-void startTrying() {
-  if (step != Step::Form) return sendState();  // a second tap
-  const std::string wanted = wifi_help::bestName(server.arg("ssid").c_str(), networks);
-  const std::string typed = server.arg("password").c_str();
-  String typedCode = server.arg("code");
-  typedCode.trim();
+// An empty password or code means the one from last time, if there is one.
+void startTrying(const std::string &network, const std::string &typed, const std::string &typedCode) {
+  const std::string wanted = wifi_help::bestName(network, networks);
   if (!typed.empty() || wanted != ssid) {
     password = typed;
     passwordWorks = false;
   }
   ssid = wanted;
-  if (!typedCode.isEmpty()) code = typedCode.c_str();
+  if (!typedCode.empty()) code = typedCode;
   if (ssid.empty() || ssid.size() > 32) {
     fail("Choose your Wi-Fi network.", "network");
   } else if (const std::string wrong = wifi_help::passwordProblem(password); !wrong.empty()) {
@@ -175,7 +198,34 @@ void startTrying() {
       fail("Something went wrong. Unplug the scanner, plug it back in and try again.", "");
     }
   }
+}
+
+void tryTyped() {
+  String typedCode = server.arg("code");
+  typedCode.trim();
+  // Otherwise this is a second tap.
+  if (step == Step::Form) startTrying(server.arg("ssid").c_str(), server.arg("password").c_str(), typedCode.c_str());
   sendState();
+}
+
+// Tries a QR code once, however long it is held up. Showing it again after a pause tries it again.
+void watchForQr(bool justFailed) {
+  constexpr uint32_t AWAY_MS = 3000;
+  static std::string last;
+  static uint32_t lastSeen = 0;
+  if (justFailed) lastSeen = millis();
+  std::string text;
+  if (!nextQr(text) || step != Step::Form) return;
+  SetupCode read;
+  if (!parseSetupCode(text, read)) return;
+  const bool stillThere = text == last && millis() - lastSeen < AWAY_MS;
+  last = text;
+  lastSeen = millis();
+  if (stillThere) return;
+  feedback::show(feedback::Event::CodeRead);
+  if (read.password.empty()) passwordWorks = false;
+  password.clear();  // an open network's code has none, which must not mean the one from last time
+  startTrying(read.ssid, read.password, read.code);
 }
 
 }  // namespace
@@ -204,12 +254,18 @@ void run(const std::string &why) {
   dns.start(53, "*", WiFi.softAPIP());  // sends every address here, so phones open the page by themselves
   server.on("/", HTTP_GET, [] { server.send(200, "text/html", SETUP_PAGE); });
   server.on("/state", HTTP_GET, sendState);
-  server.on("/try", HTTP_POST, startTrying);
+  server.on("/try", HTTP_POST, tryTyped);
   server.onNotFound([] {
     server.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/");
     server.send(302);
   });
   server.begin();
+#ifdef CAMERA_READER
+  cameraWorks = camera::begin();
+#else
+  scanner::begin();
+#endif
+  startLooking();
 
   Step shown = Step::Form;
   uint32_t doneAt = 0;
@@ -217,6 +273,7 @@ void run(const std::string &why) {
     dns.processNextRequest();
     server.handleClient();
     const Step now = step;
+    watchForQr(now == Step::Form && now != shown);
     if (now != shown) {
       if (now == Step::Form) feedback::show(feedback::Event::NeedsYou);
       if (now == Step::Done) {
