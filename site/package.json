@@ -3,6 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "firmware-version": "node scripts/firmware-version.mjs",
+    "predev": "npm run firmware-version",
+    "predev:test": "npm run firmware-version",
+    "predeploy": "npm run firmware-version",
+    "predeploy:test": "npm run firmware-version",
+    "pretypecheck": "npm run firmware-version",
+    "pretest": "npm run firmware-version",
     "dev": "wrangler d1 migrations apply DB --local && wrangler dev --local --infer-origin-from-routes=false",
     "dev:test": "wrangler d1 migrations apply DB --local --env test && wrangler dev --local --env test --infer-origin-from-routes=false",
     "deploy": "wrangler deploy --env=",
