@@ -62,14 +62,14 @@
     });
   }
 
-  // Ask the site for news while the page is on screen, and stop after 15 quiet minutes.
+  // Ask the site for news while the page is on screen, and less often after 15 quiet minutes.
   const watch = (onNews) => {
     let last = null;
     let since = Date.now();
     let timer = 0;
     const ask = async () => {
       clearTimeout(timer);
-      if (document.hidden || Date.now() - since > 15 * 60_000) return;
+      if (document.hidden) return;
       try {
         const res = await fetch("/live");
         if (res.redirected) return; // signed out
@@ -82,7 +82,7 @@
       } catch {
         // Offline for a moment, for example while joining the scanner's Wi-Fi.
       }
-      timer = setTimeout(ask, 4000);
+      timer = setTimeout(ask, Date.now() - since > 15 * 60_000 ? 60_000 : 4000);
     };
     document.addEventListener("visibilitychange", () => {
       since = Date.now();

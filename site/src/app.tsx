@@ -23,7 +23,7 @@ import {
   chooseReaders, cleanReading, fullName, loadAi, queueReading, readPhoto, READING_STATE, removeKey, saveClaudeKey, searchWords, sawProduct, type Reading,
 } from "./photo-reader";
 import { isJpeg, MAX_PHOTO, pictureOfItem, readPicture, removePicture, savePicture } from "./pictures";
-import { createPairingCode, listScanners, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
+import { createPairingCode, listScanners, ONLINE_FOR, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
 import {
   checkStock, getStore, knownStock, searchAtStore, setFulfillment, setStore, warmStock, type HouseholdStore,
 } from "./stock";
@@ -183,17 +183,18 @@ app.get("/", async (c) => {
   return page(c, "Scans", <Scans {...data} clock={clock(c)} />, { heading: headline(data), lead: <Summary {...data} /> });
 });
 
-/** Changes whenever the newest scans or the scanners do. public/app.js asks every few seconds. */
+/** Changes whenever the newest scans or the scanners do, or one goes online or offline. public/app.js asks every few seconds. */
 app.get("/live", async (c) => {
   const row = await c.env.DB.prepare(
     `SELECT (SELECT COUNT(*) FROM scanners WHERE household_id = ?) AS scanners,
+       (SELECT COUNT(*) FROM scanners WHERE household_id = ? AND last_seen > ?) AS online,
        (SELECT group_concat(s.id || s.status || COALESCE(t.checked_at, '')) FROM
          (SELECT id, status, product_id, household_id FROM scans WHERE household_id = ? ORDER BY scanned_at DESC LIMIT 20) s
          LEFT JOIN kroger_store k ON k.household_id = s.household_id
          LEFT JOIN stock t ON t.location_id = k.location_id AND t.product_id = s.product_id) AS scans,
        (SELECT group_concat(scan_id || state) FROM
          (SELECT p.scan_id, ${READING_STATE} AS state FROM photo_readings p WHERE household_id = ? ORDER BY created_at DESC LIMIT 20)) AS readings`,
-  ).bind(household(c), household(c), household(c)).first();
+  ).bind(household(c), household(c), Date.now() - ONLINE_FOR, household(c), household(c)).first();
   return c.json(row);
 });
 

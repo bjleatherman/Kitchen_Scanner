@@ -34,6 +34,17 @@ export interface Scanner {
   queue_length: number | null;
 }
 
+/** Scanners check in every 5 minutes, so this allows for one missed check-in. */
+export const ONLINE_FOR = 12 * MINUTE;
+export const isOnline = (s: Scanner) => s.last_seen !== null && Date.now() - s.last_seen < ONLINE_FOR;
+
+/** Any request shows that a scanner is online, not just a check-in. */
+export async function noteSeen(env: Env, s: Scanner) {
+  const now = Date.now();
+  if (s.last_seen !== null && now - s.last_seen < MINUTE) return;
+  await env.DB.prepare("UPDATE scanners SET last_seen = ? WHERE id = ?").bind(now, s.id).run();
+}
+
 const COLUMNS = "id, household_id, name, settings, last_seen, firmware, rssi, queue_length";
 type Row = Omit<Scanner, "settings"> & { settings: string };
 const fromRow = (r: Row): Scanner => ({

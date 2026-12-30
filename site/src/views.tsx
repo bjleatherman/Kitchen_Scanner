@@ -3,7 +3,7 @@ import { describeFirmware } from "./firmware";
 import type { KrogerProduct, KrogerStore, StoreStock } from "./kroger";
 import { cleanReading, fullName, isReady, MODELS, sawProduct, type Ai, type Reading } from "./photo-reader";
 import type { Scan, ScanStatus } from "./scans";
-import type { Scanner } from "./scanners";
+import { isOnline, type Scanner } from "./scanners";
 import { availability, type HouseholdStore, type StockMap } from "./stock";
 import { Button, Confirm, Icon, Thumb, Zoom, type IconName } from "./ui";
 
@@ -672,8 +672,6 @@ export const EditItem: FC<{ item: ItemRow; stock: StockMap; picker: PickerProps 
 };
 
 // ---- Settings ----
-
-const isOnline = (s: Scanner) => s.last_seen !== null && Date.now() - s.last_seen < 12 * 60_000;
 
 const signal = (rssi: number) => (rssi >= -60 ? "strong" : rssi >= -72 ? "OK" : "weak");
 

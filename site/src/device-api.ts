@@ -4,7 +4,7 @@ import type { Env } from "./env";
 import { queueReading, readPhoto } from "./photo-reader";
 import { isJpeg, MAX_PHOTO } from "./pictures";
 import { getScan, receiveScan, wantsPhoto, type Scan, type ScanStatus } from "./scans";
-import { findByToken, pair, type Scanner } from "./scanners";
+import { findByToken, noteSeen, pair, type Scanner } from "./scanners";
 import { warmStock } from "./stock";
 
 // What the board and the site say to each other. Documented in docs/device-api.md.
@@ -47,6 +47,7 @@ deviceApi.use(async (c, next) => {
   c.set("scanner", scanner);
   const { success } = await c.env.LIMIT_SCANS.limit({ key: scanner.id });
   if (!success) return c.json({ error: "slow down" }, 429);
+  c.executionCtx.waitUntil(noteSeen(c.env, scanner).catch((e) => console.error("could not note a scanner", e)));
   return next();
 });
 
