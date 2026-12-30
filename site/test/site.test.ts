@@ -587,6 +587,16 @@ describe("scanners", () => {
     expect(await (await second.checkIn()).json()).toMatchObject({ cooldown_s: 10, sound: true });
     expect(await ann.page("/settings")).toContain("Garage");
   });
+
+  test("one that sends a scan is online, and an open page hears about it", async () => {
+    await env.DB.prepare("UPDATE scanners SET last_seen = ?").bind(Date.now() - 3_600_000).run();
+    expect(await ann.page("/")).toContain("Scanner offline");
+    const live = async () => (await ann.get("/live")).json<{ online: number }>();
+    expect((await live()).online).toBe(0);
+    await board.scan(MILK);
+    expect((await live()).online).toBe(1);
+    expect(await ann.page("/")).toContain("Scanner online");
+  });
 });
 
 describe("accounts", () => {
