@@ -4,9 +4,9 @@ Cloudflare's free plan has daily limits for the whole account, so the live and t
 
 | Limit | Free plan | One busy household uses about | Enough for about |
 | --- | --- | --- | --- |
-| Requests | 100,000 a day | 420 a day, 288 of them scanner check-ins | 240 households |
+| Requests | 100,000 a day | 550 a day, 288 of them scanner check-ins | 180 households |
 | Rows written | 100,000 a day | 450 a day, 288 of them check-ins | 220 |
-| Rows read | 5 million a day | 11,000 a day | 450 |
+| Rows read | 5 million a day | 16,000 a day | 300 |
 | Workers AI | 10,000 neurons a day | 2 photos, about 18 neurons each with Gemma 4 | 270 |
 | Size of the database | 500 MB | 10 MB after a year, nearly all of it pictures | 50 |
 
