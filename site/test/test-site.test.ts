@@ -156,7 +156,7 @@ test("each pretend item shows a different stock answer, at a pretend store", asy
   expect(found).toContain("Pretend Kroger Uptown");
   await go("/store", { id: "PRETEND1", name: "Pretend Kroger Uptown", address: "1 Example St" });
   for (const code of [MILK, "011110990013", "011110990020", "011110990037", "011110990044"]) await scan({ code });
-  const labels = async () => [...(await go("/list")).matchAll(/<\/svg>([^<]+)<\/span><\/(?:span|a)><span class="count"/g)].map((m) => m[1]);
+  const labels = async () => [...(await go("/list")).matchAll(/<\/svg>([^<]+)<\/span><\/(?:span|a)><\/div>/g)].map((m) => m[1]);
   // In order of name: beans, coffee, dish soap, milk, paper towels.
   expect(await labels()).toEqual(["Out of stock", "Not sold at your store", "In stock", "In stock", "Low stock"]);
   await go("/store/fulfillment", { how: "delivery" });

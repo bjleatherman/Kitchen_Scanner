@@ -91,11 +91,14 @@
     ask();
   };
 
+  // Something was just added to the list, and there may be more. Browsers skip autofocus on a link with a #.
+  if (location.pathname === "/list" && location.search === "?added") $("#elsewhere input").focus({ preventScroll: true });
+
   const pairing = $("[data-paired]");
   if (pairing) {
     pairing.hidden = false;
     watch(({ scanners }) => {
-      if (scanners > Number(pairing.dataset.paired)) location.href = "/settings?notice=paired";
+      if (scanners > Number(pairing.dataset.paired)) location.href = `${pairing.dataset.paired === "0" ? "/" : "/settings"}?notice=paired`;
     });
   }
 

@@ -380,8 +380,8 @@ export async function addToCart(
       rejected = token;
       continue;
     }
-    if (res.status >= 500) return { status: "check_cart", detail: `Kroger error ${res.status}` };
-    return { status: "failed", detail: `Kroger refused the item (${res.status})` };
+    if (res.status >= 500) return { status: "check_cart", detail: `Kroger had a problem (error ${res.status})` };
+    return { status: "failed", detail: `Kroger didn't accept it (error ${res.status})` };
   }
   return { status: "failed", detail: "Kroger refused the sign-in" };
 }

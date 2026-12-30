@@ -550,7 +550,46 @@ describe("Kroger connection", () => {
     const back = async (s: string) =>
       (await call(`/kroger/callback?code=abc&state=${s}`, { headers: { Cookie } })).headers.get("Location");
     expect(await back("wrong")).toContain("connect-failed");
-    expect(await back(to.searchParams.get("state")!)).toContain("notice=connected");
+    expect(await back(to.searchParams.get("state")!)).toBe("/settings?notice=connected");
+  });
+
+  test("the first setup goes on to its next step after connecting", async () => {
+    const eve = await person("eve@example.com");
+    const start = await eve.post("/kroger/connect");
+    const state = new URL(start.headers.get("Location")!).searchParams.get("state");
+    const back = await call(`/kroger/callback?code=abc&state=${state}`, { headers: { Cookie: `${eve.cookie}; ${cookiesFrom(start)}` } });
+    expect(back.headers.get("Location")).toBe("/?notice=connected");
+    const next = await eve.page("/?notice=connected");
+    expect(next).toContain("Kroger is connected.");
+    expect(next).toContain("Choose your store");
+  });
+});
+
+describe("getting around", () => {
+  test("a missing page is a normal page, and a missing picture is not", async () => {
+    const get = (path: string, Accept: string) => call(path, { headers: { Cookie: ann.cookie, Accept } });
+    const lost = await get("/items/123", "text/html");
+    expect(lost.status).toBe(404);
+    expect(await lost.text()).toContain("Go to your scans");
+    expect(await (await get("/items/123/photo", "image/*")).text()).toBe("404 Not Found");
+  });
+
+  test("the list stays where it was used", async () => {
+    const added = await ann.post("/list", { name: "Candles" });
+    expect(added.headers.get("Location")).toBe("/list?added#elsewhere");
+    const id = (await ann.page("/list")).match(/\/list\/(\w+)\/bought/)![1]!;
+    const done = await ann.post(`/list/${id}/bought`);
+    expect(done.headers.get("Location")).toBe("/list#elsewhere");
+    expect((await undo(ann, done)).headers.get("Location")).toBe("/list#elsewhere");
+  });
+
+  test("it says how many unknown items are left", async () => {
+    knows.clear();
+    foodFacts = null;
+    const { id } = await board.scan(BEANS);
+    expect(await ann.page(`/scans/${id}`)).not.toContain("more after this");
+    await board.scan(null);
+    expect(await ann.page(`/scans/${id}`)).toContain("1 more after this");
   });
 });
 

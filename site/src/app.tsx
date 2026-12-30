@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { Child } from "hono/jsx";
+import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import {
   acceptInvite, createInvite, deleteAccount, findInvite, hasOwnData, members, removeMember,
@@ -30,7 +31,7 @@ import {
 import { searchOrSimilar } from "./similar";
 import { Page, type Flash, type PageOptions } from "./ui";
 import {
-  DeleteAccount, detailsOf, EditItem, EditScanner, headline, Identify, InviteLink, Items, Join, List, PairingCode, PhotoReading, scannerLead, Scans,
+  DeleteAccount, detailsOf, EditItem, EditScanner, headline, Identify, InviteLink, Items, Join, List, Lost, PairingCode, PhotoReading, scannerLead, Scans,
   Settings, SignIn, StorePage, Summary, type Clock, type HomeData, type ItemRow, type ReadNumber, type ListRow, type ScanRow,
 } from "./views";
 
@@ -100,6 +101,22 @@ async function text(c: Ctx, field: string, max = 200): Promise<string> {
   const v = (await c.req.parseBody())[field];
   return typeof v === "string" ? v.trim().slice(0, max) : "";
 }
+
+/** Pictures and the scanner get a plain answer, and people get a page. */
+const wantsPage = (c: Ctx) => c.req.header("Accept")?.includes("text/html") && !c.req.path.startsWith("/api/");
+
+app.notFound((c) => {
+  if (!wantsPage(c)) return c.text("404 Not Found", 404);
+  c.status(404);
+  return page(c, "Not here", <Lost>It may have been removed, or the link is wrong.</Lost>, { signedOut: !c.var.user });
+});
+app.onError((e, c) => {
+  if (e instanceof HTTPException) return e.getResponse();
+  console.error(e);
+  if (!wantsPage(c)) return c.text("Internal Server Error", 500);
+  c.status(500);
+  return page(c, "That didn't work", <Lost>Something went wrong on this site. Go back and try again in a minute.</Lost>, { signedOut: !c.var.user });
+});
 
 // ---- Open to everyone ----
 
@@ -181,7 +198,9 @@ app.get("/", async (c) => {
       "SELECT COUNT(*) AS n FROM scans WHERE household_id = ? AND status = 'added' AND bought_at IS NULL",
     ).bind(household(c)).first<number>("n")) ?? 0,
   };
-  return page(c, "Scans", <Scans {...data} clock={clock(c)} />, { heading: headline(data), lead: <Summary {...data} /> });
+  return page(c, "Scans", <Scans {...data} clock={clock(c)} />, {
+    heading: headline(data), lead: <Summary {...data} />, notice: NOTICES[c.req.query("notice") ?? ""],
+  });
 });
 
 /** Changes whenever the newest scans or the scanners do, or one goes online or offline. public/app.js asks every few seconds. */
@@ -231,11 +250,13 @@ app.get("/scans/:id", async (c) => {
     .bind(household(c), c.req.param("id")).first<ScanRow>();
   if (!scan) return c.notFound();
   if (scan.status !== "needs_you") return c.redirect("/");
-  const waiting = scan.gtin
-    ? await c.env.DB.prepare(
-        "SELECT COUNT(*) AS n FROM scans WHERE household_id = ? AND gtin = ? AND status = 'needs_you'",
-      ).bind(household(c), scan.gtin).first<number>("n")
-    : 1;
+  // Scans of this same barcode, and how many different unknown items there are in all.
+  const waiting = await c.env.DB.prepare(
+    `SELECT SUM(gtin = ?) AS same, COUNT(DISTINCT COALESCE(gtin, id)) AS items
+     FROM scans WHERE household_id = ? AND status = 'needs_you'`,
+  ).bind(scan.gtin, household(c)).first<{ same: number | null; items: number }>();
+  const after = (waiting?.items ?? 1) - 1;
+  const lead = [scan.gtin && "Pick it once, and it's remembered.", after > 0 && `${after} more after this.`].filter(Boolean).join(" ");
   const saved = scan.details ? (JSON.parse(scan.details) as Reading) : null;
   const query = c.req.query("q") ?? (saved ? searchWords(saved) : scan.item_name) ?? "";
   // Without a barcode the details aren't saved, so the button that starts the search sends them along.
@@ -257,12 +278,13 @@ app.get("/scans/:id", async (c) => {
     "What is this?",
     <Identify
       scan={scan}
+      krogerFirst={krogerConfigured(c.env)}
       canRead={(await loadAi(c.env, household(c))).readers.length > 0}
-      waiting={waiting ?? 1}
+      waiting={waiting?.same ?? 1}
       number={number}
       picker={{ action: `/scans/${scan.id}/pick`, button: "Add", query, remembered: scan.gtin !== null, ...(await search(c, query, await getStore(c.env, household(c)), known)) }}
     />,
-    { back: { href: "/", label: "Scans" }, lead: scan.gtin ? "Pick it once, and it's remembered." : undefined },
+    { back: { href: "/", label: "Scans" }, lead: lead || undefined },
   );
 });
 
@@ -431,12 +453,13 @@ app.get("/list", async (c) => {
 app.post("/list", async (c) => {
   const name = await text(c, "name");
   if (name) await addListEntry(c.env, household(c), name);
-  return c.redirect("/list", 303);
+  // Back to where they were on the page. public/app.js gets the field ready for the next one.
+  return c.redirect("/list?added#elsewhere", 303);
 });
 
 /** The time it was ticked off is what Undo looks for. */
-const ticked = (c: Ctx, said: string, at: number) =>
-  flash(c, { text: said, undo: { action: "/list/undo", fields: { at: String(at) } } });
+const ticked = (c: Ctx, said: string, at: number, part = "") =>
+  flash(c, { text: said, undo: { action: "/list/undo", fields: { at: String(at), part } } });
 
 app.post("/list/bought", async (c) => {
   const now = Date.now();
@@ -450,7 +473,7 @@ app.post("/list/bought", async (c) => {
 app.post("/list/undo", async (c) => {
   await c.env.DB.prepare("UPDATE scans SET bought_at = NULL WHERE household_id = ? AND bought_at = ?")
     .bind(household(c), Number(await text(c, "at")) || 0).run();
-  return c.redirect("/list", 303);
+  return c.redirect((await text(c, "part")) === "elsewhere" ? "/list#elsewhere" : "/list", 303);
 });
 
 app.post("/list/:id/bought", async (c) => {
@@ -461,8 +484,8 @@ app.post("/list/:id/bought", async (c) => {
     `UPDATE scans SET bought_at = ? WHERE household_id = ? AND status = 'listed' AND bought_at IS NULL
        AND (id = ? OR gtin = (SELECT gtin FROM scans WHERE household_id = ? AND id = ?))`,
   ).bind(now, household(c), id, household(c), id).run();
-  if (meta.changes) ticked(c, "Got it.", now);
-  return c.redirect("/list", 303);
+  if (meta.changes) ticked(c, "Got it.", now, "elsewhere");
+  return c.redirect("/list#elsewhere", 303);
 });
 
 // ---- Saved items ----
@@ -678,7 +701,7 @@ app.get("/scanners/:id", async (c) => {
 app.post("/scanners/:id", async (c) => {
   await saveScanner(c.env, household(c), c.req.param("id"), await c.req.parseBody());
   flash(c, { text: "Saved. The scanner picks it up within 5 minutes." });
-  return c.redirect("/settings", 303);
+  return c.redirect(`/scanners/${c.req.param("id")}`, 303);
 });
 app.post("/scanners/:id/remove", async (c) => {
   await removeScanner(c.env, household(c), c.req.param("id"));
@@ -695,7 +718,11 @@ app.post("/household/invite", async (c) =>
   ),
 );
 app.post("/household/:id/remove", async (c) => {
-  await removeMember(c.env, household(c), c.req.param("id"));
+  const id = c.req.param("id");
+  const others = await members(c.env, household(c));
+  if (others.length < 2 || !others.some((m) => m.id === id)) return c.redirect("/settings", 303);
+  await removeMember(c.env, household(c), id);
+  flash(c, { text: id === c.var.user.id ? "You've left. This is your own household now." : "Removed from your household." });
   return c.redirect("/settings", 303);
 });
 
@@ -737,7 +764,9 @@ app.get("/kroger/callback", async (c) => {
     console.error("Kroger sign-in failed", e instanceof Error ? e.message : e);
     return c.redirect("/settings?notice=connect-failed");
   }
-  return c.redirect("/settings?notice=connected");
+  // During the first setup, go on to the next step.
+  const settingUp = !(await listScanners(c.env, household(c))).length;
+  return c.redirect(`${settingUp ? "/" : "/settings"}?notice=connected`);
 });
 
 app.post("/kroger/disconnect", async (c) => {
