@@ -1,4 +1,5 @@
 import type { Child, FC } from "hono/jsx";
+import { describeFirmware } from "./firmware";
 import type { KrogerProduct, KrogerStore, StoreStock } from "./kroger";
 import { fullName, isReady, MODELS, sawProduct, type Ai, type Reading } from "./photo-reader";
 import type { Scan, ScanStatus } from "./scans";
@@ -806,6 +807,11 @@ const Steps: FC<{ name: string; value: number; steps: number[]; show: (n: number
 
 const seconds = (n: number) => (n === 1 ? "1 second" : `${n} seconds`);
 
+const FirmwareStatus: FC<{ sent: string | null }> = ({ sent }) => {
+  const { version, status, outdated } = describeFirmware(sent);
+  return <>{status && <>{outdated ? <strong>{status}</strong> : status}<br /></>}<small>{version}</small></>;
+};
+
 export const EditScanner: FC<{ scanner: Scanner; clock: Clock }> = ({ scanner: s, clock }) => (
   <div class="split">
     <form method="post" action={`/scanners/${s.id}`} class="card stack">
@@ -840,7 +846,7 @@ export const EditScanner: FC<{ scanner: Scanner; clock: Clock }> = ({ scanner: s
           <dt>Last seen</dt><dd>{s.last_seen ? `${clock.day(s.last_seen)}, ${clock.time(s.last_seen)}` : "Never"}</dd>
           <dt>Wi-Fi</dt><dd>{s.rssi === null ? "Unknown" : `${signal(s.rssi)} (${s.rssi} dBm)`}</dd>
           <dt>Waiting to send</dt><dd>{s.queue_length ?? 0}</dd>
-          <dt>Firmware</dt><dd>{s.firmware ?? "Unknown"}</dd>
+          <dt>Firmware</dt><dd><FirmwareStatus sent={s.firmware} /></dd>
         </dl>
       </section>
       <Confirm label="Remove this scanner" question="It stops working right away. To use it again, pair it with a new code." action={`/scanners/${s.id}/remove`} yes="Remove scanner" />

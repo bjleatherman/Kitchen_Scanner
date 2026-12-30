@@ -1,0 +1,6 @@
+src
+lib
+include
+zxing
+platformio.ini
+version.py

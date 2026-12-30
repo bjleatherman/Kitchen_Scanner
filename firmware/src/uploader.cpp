@@ -12,6 +12,7 @@
 #include <climits>
 
 #include "config.h"
+#include "firmware_version.h"
 #include "saved.h"
 #include "wifi_help.h"
 
@@ -82,7 +83,7 @@ int postJson(const char *path, const JsonDocument &body, JsonDocument &reply) {
 
 void checkIn() {
   JsonDocument body, reply;
-  body["firmware"] = FIRMWARE_VERSION;
+  body["firmware"] = firmware_version::FOR_SITE;
   body["rssi"] = WiFi.RSSI();
   body["queue_length"] = uxQueueMessagesWaiting(jobs);
   const int status = postJson("/api/device/check-in", body, reply);
