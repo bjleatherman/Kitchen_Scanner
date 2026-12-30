@@ -37,7 +37,9 @@ export type ScanRow = Scan & {
   image_url: string | null;
   /** The scan that holds the photo, which can be an earlier one of the same barcode. */
   photo_id: string | null;
-  reading_state: "waiting" | "done" | "failed" | null;
+  /** "stuck" means that the last try failed, and there will be another. */
+  reading_state: "waiting" | "stuck" | "done" | "failed" | null;
+  reading_problem: string | null;
   reading: string | null;
 };
 
@@ -331,8 +333,14 @@ export const Identify: FC<{ scan: ScanRow; waiting: number; canRead: boolean; pi
             {scan.detail && scan.gtin && <small>{scan.detail}</small>}
             {waiting > 1 && <p>Scanned {waiting} times. Picking a product adds {waiting}.</p>}
           </div>
-          {reading && <p class="waiting" data-reading><span class="spinner" />Reading the photo. This takes a few seconds.</p>}
-          {!reading && !seen && scan.reading_state && <p>The photo couldn't be read, so type in what you see.</p>}
+          {reading && <p class="waiting" data-reading={scan.photo_id}><span class="spinner" />Reading the photo. This takes a few seconds.</p>}
+          {!reading && !seen && scan.reading_state && (
+            <div>
+              <p>{scan.reading_state === "done" ? "The AI saw no product in the photo" : "The photo couldn't be read"}, so type in what you see.</p>
+              {scan.reading_problem && <small>{scan.reading_problem}</small>}
+              {scan.reading_state === "stuck" && <small>It will be tried again by itself in about 5 minutes.</small>}
+            </div>
+          )}
           {!reading && scan.photo_id && canRead && (
             <Button action={`/scans/${scan.photo_id}/read`} label={scan.reading_state ? "Read the photo again" : "Read the photo"} kind="plain" />
           )}

@@ -91,9 +91,11 @@
 
   // The AI's answer fills in a form, so wait if someone is already typing.
   if ($("[data-reading]")) {
+    const id = $("[data-reading]").dataset.reading;
     let ready = false;
-    watch((_, changed) => {
-      ready ||= changed;
+    watch(({ readings }, changed) => {
+      // It may also have finished just before the first look.
+      ready ||= changed || (readings?.includes(id) && !readings.includes(`${id}waiting`));
       if (ready && !$("main :focus")) location.reload();
     });
   }

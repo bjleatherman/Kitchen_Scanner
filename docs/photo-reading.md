@@ -24,7 +24,7 @@ The costs are estimates from list prices on 2026-12-29. Cloudflare gives every a
 
 To compare them on a real photo, open **Simulate** on the test site, then **Compare photo readers**.
 
-Until a household chooses, it uses `PHOTO_READERS` in `site/wrangler.jsonc`: Gemma 4, then Claude Haiku once there is a key.
+Until a household chooses, it uses `PHOTO_READERS` in `site/wrangler.jsonc`: Gemma 4, then Claude Haiku if there is a key, then Qwen 3.8.
 
 ## Turning on Claude
 
@@ -40,7 +40,8 @@ The instructions and the list of details are in `site/src/photo-reader/prompt.ts
 ## Limits and safety
 
 - Each household can have 60 photos read a day.
-- A failed photo is tried 3 times, about 5 minutes apart. After that, use **Read the photo again** or type it in.
+- A failed photo is tried 3 times, about 5 minutes apart. The item's page says why it failed, and **Read the photo again** tries at once.
+- Every failure is also in the Worker's logs in Cloudflare's dashboard, as `could not read a photo`.
 - Text on a package can't give the AI instructions that matter: its answer is only ever used as short, plain text in a form that a person checks.
 - The photo goes to the company that runs the model. It is deleted from the site once the item is dealt with, or after 30 days.
 - `npm run dev` runs without a Cloudflare login, so Cloudflare's models don't answer there. Claude's do, with a key added in Settings.

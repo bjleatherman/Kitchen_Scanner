@@ -164,7 +164,11 @@ describe("choosing models", () => {
     await photo(without.id);
     expect(claudeAsked).toHaveLength(0);
     expect(await reading(without.id)).toMatchObject({ state: "waiting" });
-    expect(await page(`/scans/${without.id}`)).toContain("Reading the photo");
+    const stuck = await page(`/scans/${without.id}`);
+    expect(stuck).not.toContain("Reading the photo");
+    expect(stuck).toContain("Gemma 4: Cloudflare's free AI allowance for today is used up");
+    expect(stuck).toContain("Read the photo again");
+    expect(await (await call("/live")).text()).toContain(`${without.id}stuck`);
 
     await addKey();
     const failed = await scan(null);
@@ -191,6 +195,17 @@ describe("choosing models", () => {
     gemma = () => chat(JSON.stringify(READ));
     await post(`/scans/${id}/read`);
     expect(await reading(id)).toMatchObject({ state: "done" });
+  });
+
+  test("a photo shows as being read until the try ends, or is cut off", async () => {
+    const { id } = await scan(null);
+    await photo(id);
+    const set = (updated: number) =>
+      env.DB.prepare("UPDATE photo_readings SET state = 'waiting', reading = NULL, updated_at = ?").bind(updated).run();
+    await set(Date.now());
+    expect(await page(`/scans/${id}`)).toContain(`data-reading="${id}"`);
+    await set(Date.now() - 90_000);
+    expect(await page(`/scans/${id}`)).toContain("Read the photo again");
   });
 
   test("a household can't use more than its share in a day", async () => {

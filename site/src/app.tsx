@@ -18,7 +18,7 @@ import {
   type Picked, type Scan,
 } from "./scans";
 import {
-  chooseReaders, cleanReading, fullName, loadAi, queueReading, readPhoto, removeKey, saveClaudeKey, searchWords, sawProduct, type Reading,
+  chooseReaders, cleanReading, fullName, loadAi, queueReading, readPhoto, READING_STATE, removeKey, saveClaudeKey, searchWords, sawProduct, type Reading,
 } from "./photo-reader";
 import { createPairingCode, listScanners, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
 import {
@@ -142,7 +142,8 @@ const SHARED_PHOTO = `WHERE p.household_id = s.household_id
 const SCAN_ROWS = `
   SELECT s.*, COALESCE(i.name, c.name) AS item_name, i.details, c.image_url,
     (SELECT p.scan_id FROM scan_photos p ${SHARED_PHOTO}) AS photo_id,
-    (SELECT p.state FROM photo_readings p ${SHARED_PHOTO}) AS reading_state,
+    (SELECT p.problem FROM photo_readings p ${SHARED_PHOTO}) AS reading_problem,
+    (SELECT ${READING_STATE} FROM photo_readings p ${SHARED_PHOTO}) AS reading_state,
     (SELECT p.reading FROM photo_readings p ${SHARED_PHOTO}) AS reading
   FROM scans s
   LEFT JOIN items i ON i.household_id = s.household_id AND i.gtin = s.gtin
@@ -184,7 +185,7 @@ app.get("/live", async (c) => {
          LEFT JOIN kroger_store k ON k.household_id = s.household_id
          LEFT JOIN stock t ON t.location_id = k.location_id AND t.product_id = s.product_id) AS scans,
        (SELECT group_concat(scan_id || state) FROM
-         (SELECT scan_id, state FROM photo_readings WHERE household_id = ? ORDER BY created_at DESC LIMIT 20)) AS readings`,
+         (SELECT p.scan_id, ${READING_STATE} AS state FROM photo_readings p WHERE household_id = ? ORDER BY created_at DESC LIMIT 20)) AS readings`,
   ).bind(household(c), household(c), household(c)).first();
   return c.json(row);
 });

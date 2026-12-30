@@ -34,10 +34,26 @@ export async function readWith(ai: Ai, name: string, jpeg: Uint8Array, timeoutMs
   };
 }
 
-/** Goes down the chosen models until one sees a product. Null if every one of them failed. */
-async function readWithChosen(ai: Ai, jpeg: Uint8Array): Promise<{ reading: Reading; reader: string } | null> {
+/**
+ * Whether a photo is still being read. A failed or cut-off try is "stuck", so that a person can act
+ * on it, even though the 5-minute job will try again. For queries that call photo_readings p.
+ */
+export const READING_STATE = `CASE WHEN p.state = 'waiting' AND (p.problem IS NOT NULL OR p.updated_at < unixepoch() * 1000 - ${MINUTE})
+    THEN 'stuck' ELSE p.state END`;
+
+/** Why a model failed, in words for a person. */
+export function explain(e: unknown): string {
+  const said = e instanceof Error ? e.message : String(e);
+  if (/\b4006\b|free allocation/i.test(said)) return "Cloudflare's free AI allowance for today is used up. It starts again at midnight UTC.";
+  if (/\b3040\b|capacity/i.test(said)) return "Cloudflare's AI is too busy right now.";
+  return claudeKeyProblem(e) ?? said.slice(0, 300);
+}
+
+/** Goes down the chosen models until one sees a product. If every one of them failed, says why. */
+async function readWithChosen(ai: Ai, jpeg: Uint8Array): Promise<{ reading: Reading; reader: string } | { problem: string }> {
   const end = Date.now() + ALL_TRIES_MS;
   let best: { reading: Reading; reader: string } | null = null;
+  const problems: string[] = [];
   for (const name of ai.readers) {
     const left = end - Date.now();
     if (left < 3000) break;
@@ -48,11 +64,12 @@ async function readWithChosen(ai: Ai, jpeg: Uint8Array): Promise<{ reading: Read
       if (sawProduct(reading)) break;
     } catch (e) {
       console.warn(`${name} could not read a photo:`, e instanceof Error ? e.message : e);
+      problems.push(`${MODELS[name]!.label}: ${explain(e)}`);
       const problem = claudeKeyProblem(e);
       if (problem) await noteProblem(ai, MODELS[name]!.company, problem);
     }
   }
-  return best;
+  return best ?? { problem: problems.join(" ") || "No AI model is set up to read it." };
 }
 
 /** Marks a scan's photo as waiting to be read. Returns false if no model is set up, or the day's limit is reached. */
@@ -65,7 +82,7 @@ export async function queueReading(env: Env, household: string, scan: string): P
   if ((today ?? 0) >= MAX_A_DAY) return false;
   await env.DB.prepare(
     `INSERT INTO photo_readings (household_id, scan_id, state, created_at, updated_at) VALUES (?, ?, 'waiting', ?, ?)
-     ON CONFLICT DO UPDATE SET state = 'waiting', updated_at = excluded.updated_at`,
+     ON CONFLICT DO UPDATE SET state = 'waiting', problem = NULL, updated_at = excluded.updated_at`,
   ).bind(household, scan, now, now).run();
   return true;
 }
@@ -74,15 +91,16 @@ export async function queueReading(env: Env, household: string, scan: string): P
 export async function readPhoto(env: Env, household: string, scan: string): Promise<void> {
   const row = await env.DB.prepare("SELECT jpeg FROM scan_photos WHERE household_id = ? AND scan_id = ?")
     .bind(household, scan).first<{ jpeg: number[] }>();
-  await env.DB.prepare("UPDATE photo_readings SET tries = tries + 1, updated_at = ? WHERE household_id = ? AND scan_id = ?")
+  await env.DB.prepare("UPDATE photo_readings SET tries = tries + 1, problem = NULL, updated_at = ? WHERE household_id = ? AND scan_id = ?")
     .bind(Date.now(), household, scan).run();
-  const read = row && (await readWithChosen(await loadAi(env, household), new Uint8Array(row.jpeg)));
+  const answer = row ? await readWithChosen(await loadAi(env, household), new Uint8Array(row.jpeg)) : { problem: "The photo is gone." };
+  const read = "reading" in answer ? answer : null;
   await env.DB.prepare(
     read
       ? "UPDATE photo_readings SET state = 'done', reading = ?, reader = ?, updated_at = ? WHERE household_id = ? AND scan_id = ?"
-      : `UPDATE photo_readings SET reading = COALESCE(?, reading), reader = COALESCE(?, reader), updated_at = ?,
+      : `UPDATE photo_readings SET reading = COALESCE(?, reading), problem = ?, updated_at = ?,
            state = CASE WHEN tries % ${MAX_TRIES} = 0 THEN 'failed' ELSE 'waiting' END WHERE household_id = ? AND scan_id = ?`,
-  ).bind(read ? JSON.stringify(read.reading) : null, read?.reader ?? null, Date.now(), household, scan).run();
+  ).bind(read ? JSON.stringify(read.reading) : null, "problem" in answer ? answer.problem : answer.reader, Date.now(), household, scan).run();
 }
 
 /** Part of the 5-minute job: tries again where every model failed or the work was cut off. */

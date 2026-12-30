@@ -4,7 +4,7 @@ import type { Child } from "hono/jsx";
 import { app, page } from "./app";
 import { Button, Confirm, Icon, Tab, Thumb } from "./ui";
 import type { App, Ctx, Env } from "./env";
-import { isReady, loadAi, MODELS, readWith, sawProduct, type Ai, type Read } from "./photo-reader";
+import { explain, isReady, loadAi, MODELS, readWith, sawProduct, type Ai, type Read } from "./photo-reader";
 import { krogerStatus } from "./kroger";
 import {
   getMode, MODES, PRODUCTS, readCart, setMode, startOver, withPretendKroger, type CartRow, type Mode,
@@ -405,7 +405,7 @@ simulate.post("/photo", async (c) => {
     try {
       return { name, read: await readWith(ai, name, jpeg, 60_000) };
     } catch (e) {
-      return { name, error: e instanceof Error ? e.message : String(e) };
+      return { name, error: explain(e) };
     }
   }));
   return comparePage(c, { results });
