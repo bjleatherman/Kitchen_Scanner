@@ -328,7 +328,7 @@ export async function confirmInCart(env: Env, scan: Scan) {
 
 const DISMISSIBLE: ScanStatus[] = ["needs_you", "failed", "check_cart", "queued"];
 
-/** The photo stays for an hour, so that this can be undone. */
+/** The photo stays for at least an hour, so that this can be undone. */
 export async function dismissScan(env: Env, scan: Scan): Promise<boolean> {
   const done = await env.DB.prepare(
     `UPDATE scans SET status = 'dismissed', updated_at = ?
@@ -361,7 +361,9 @@ export async function addListEntry(env: Env, household: string, name: string): P
 
 // ---- Runs every 5 minutes, for all households ----
 
-export async function runScheduled(env: Env): Promise<void> {
+export const onTheHour = (event: ScheduledController) => new Date(event.scheduledTime).getUTCMinutes() === 0;
+
+export async function runScheduled(env: Env, cleanUp = true): Promise<void> {
   const now = Date.now();
   await env.DB.batch([
     // The cart request may have gone out before the scan was cut off, so ask a person.
@@ -373,6 +375,41 @@ export async function runScheduled(env: Env): Promise<void> {
       `UPDATE scans SET status = 'failed', detail = 'Kroger was unavailable for a day', updated_at = ?
        WHERE status = 'queued' AND received_at < ?`,
     ).bind(now, now - DAY),
+  ]);
+
+  // Longest untouched first, so one household's backlog cannot starve the others.
+  const queued = await env.DB.prepare(
+    "SELECT * FROM scans WHERE status = 'queued' ORDER BY updated_at LIMIT 10",
+  ).all<Scan>();
+  for (const scan of queued.results) {
+    try {
+      await retryScan(env, scan, ["queued"]);
+    } catch (e) {
+      console.error("retry failed", e);
+    }
+  }
+
+  // INDEXED BY, because these are usually empty and any other plan reads whole tables.
+  const nameless = await env.DB.prepare(
+    `SELECT gtin FROM catalog c INDEXED BY catalog_nameless WHERE name IS NULL AND names_checked_at IS NULL
+       AND EXISTS (SELECT 1 FROM scans s WHERE s.status = 'needs_you' AND s.gtin = c.gtin) LIMIT 3`,
+  ).all<{ gtin: string }>();
+  for (const { gtin } of nameless.results) await fillInName(env, gtin);
+
+  // In random order, so that a few that can't be answered don't hold up the rest.
+  const unseen = await env.DB.prepare(
+    `SELECT gtin FROM catalog INDEXED BY catalog_unseen
+     WHERE name IS NOT NULL AND image_url IS NULL AND pictures_checked_at IS NULL ORDER BY random() LIMIT 2`,
+  ).all<{ gtin: string }>();
+  for (const { gtin } of unseen.results) await fillInPicture(env, gtin);
+
+  await retryReadings(env);
+  if (cleanUp) await tidyUp(env, now);
+}
+
+/** Runs once an hour, because it reads whole tables. */
+async function tidyUp(env: Env, now: number): Promise<void> {
+  await env.DB.batch([
     ...["scan_photos", "barcode_photos"].flatMap((t) => [
       env.DB.prepare(`DELETE FROM ${t} WHERE created_at < ?`).bind(now - 30 * DAY),
       env.DB.prepare(
@@ -391,32 +428,5 @@ export async function runScheduled(env: Env): Promise<void> {
     env.DB.prepare("DELETE FROM pairing_codes WHERE expires_at < ?").bind(now),
     forgetOldStock(env),
   ]);
-
-  // Longest untouched first, so one household's backlog cannot starve the others.
-  const queued = await env.DB.prepare(
-    "SELECT * FROM scans WHERE status = 'queued' ORDER BY updated_at LIMIT 10",
-  ).all<Scan>();
-  for (const scan of queued.results) {
-    try {
-      await retryScan(env, scan, ["queued"]);
-    } catch (e) {
-      console.error("retry failed", e);
-    }
-  }
-
-  const nameless = await env.DB.prepare(
-    `SELECT DISTINCT c.gtin FROM scans s JOIN catalog c ON c.gtin = s.gtin
-     WHERE s.status = 'needs_you' AND c.name IS NULL AND c.names_checked_at IS NULL LIMIT 3`,
-  ).all<{ gtin: string }>();
-  for (const { gtin } of nameless.results) await fillInName(env, gtin);
-
-  // In random order, so that a few that can't be answered don't hold up the rest.
-  const unseen = await env.DB.prepare(
-    `SELECT gtin FROM catalog c WHERE name IS NOT NULL AND image_url IS NULL AND pictures_checked_at IS NULL
-       AND EXISTS (SELECT 1 FROM scans s WHERE s.gtin = c.gtin AND s.scanned_at > ?) ORDER BY random() LIMIT 2`,
-  ).bind(now - 30 * DAY).all<{ gtin: string }>();
-  for (const { gtin } of unseen.results) await fillInPicture(env, gtin);
   await fillInProducts(env);
-
-  await retryReadings(env);
 }

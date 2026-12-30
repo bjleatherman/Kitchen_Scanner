@@ -62,8 +62,9 @@
     });
   }
 
-  // Ask the site for news while the page is on screen, and less often after 15 quiet minutes.
-  const watch = (onNews) => {
+  // Ask the site for news while the page is on screen. Often at first and after any news, then less
+  // and less, because every ask counts against the site's daily limit.
+  const watch = (onNews, quickFor = 2) => {
     let last = null;
     let since = Date.now();
     let timer = 0;
@@ -82,7 +83,8 @@
       } catch {
         // Offline for a moment, for example while joining the scanner's Wi-Fi.
       }
-      timer = setTimeout(ask, Date.now() - since > 15 * 60_000 ? 60_000 : 4000);
+      const quiet = (Date.now() - since) / 60_000;
+      timer = setTimeout(ask, quiet < quickFor ? 4000 : quiet < 15 ? 12_000 : 60_000);
     };
     document.addEventListener("visibilitychange", () => {
       since = Date.now();
@@ -96,7 +98,7 @@
     pairing.hidden = false;
     watch(({ scanners }) => {
       if (scanners > Number(pairing.dataset.paired)) location.href = "/settings?notice=paired";
-    });
+    }, 15);
   }
 
   // The AI's answer fills in a form, so wait if someone is already typing.

@@ -1,6 +1,7 @@
 import { parseBarcode } from "../barcode";
 import { lookUp } from "../catalog";
 import { DAY, MINUTE, type Env } from "../env";
+import { fromHex } from "../jpeg";
 import { claudeKeyProblem } from "./claude";
 import { MODELS } from "./models";
 import { loadAi, noteProblem, type Ai } from "./settings";
@@ -30,6 +31,8 @@ export async function readWith(ai: Ai, name: string, jpegs: Uint8Array[], timeou
   const timeout = new Promise<never>((_, reject) =>
     signal.addEventListener("abort", () => reject(new Error(`No answer within ${Math.round(timeoutMs / 1000)} seconds`))));
   const answer = await Promise.race([model.ask(ai, model.id, jpegs, signal), timeout]);
+  // Shows up in Cloudflare's logs, to see what photos really use.
+  console.log(`${name}: ${jpegs.length} photos, ${answer.tokensIn} tokens in, ${answer.tokensOut} out`);
   return {
     reading: parseAnswer(answer.text),
     ms: Date.now() - start,
@@ -93,13 +96,13 @@ export async function queueReading(env: Env, household: string, scan: string): P
 /** Reads a waiting photo and saves what it says. */
 export async function readPhoto(env: Env, household: string, scan: string): Promise<void> {
   const row = await env.DB.prepare(
-    `SELECT p.jpeg, b.jpeg AS barcode FROM scan_photos p
+    `SELECT hex(p.jpeg) AS jpeg, CASE WHEN b.jpeg IS NOT NULL THEN hex(b.jpeg) END AS barcode FROM scan_photos p
      LEFT JOIN barcode_photos b ON b.household_id = p.household_id AND b.scan_id = p.scan_id
      WHERE p.household_id = ? AND p.scan_id = ?`,
-  ).bind(household, scan).first<{ jpeg: number[]; barcode: number[] | null }>();
+  ).bind(household, scan).first<{ jpeg: string; barcode: string | null }>();
   await env.DB.prepare("UPDATE photo_readings SET tries = tries + 1, problem = NULL, updated_at = ? WHERE household_id = ? AND scan_id = ?")
     .bind(Date.now(), household, scan).run();
-  const photos = row ? [row.jpeg, row.barcode].flatMap((p) => (p ? [new Uint8Array(p)] : [])) : [];
+  const photos = row ? [row.jpeg, row.barcode].flatMap((p) => (p ? [fromHex(p)] : [])) : [];
   const answer = row ? await readWithChosen(await loadAi(env, household), photos) : { problem: "The photo is gone." };
   const read = "reading" in answer ? answer : null;
   const gtin = read && parseBarcode(read.reading.barcode);

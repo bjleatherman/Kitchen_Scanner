@@ -22,6 +22,7 @@ import {
 import {
   chooseReaders, cleanReading, fullName, loadAi, queueReading, readPhoto, READING_STATE, removeKey, saveClaudeKey, searchWords, sawProduct, type Reading,
 } from "./photo-reader";
+import { fromHex } from "./jpeg";
 import { isJpeg, MAX_PHOTO, pictureOfItem, readPicture, removePicture, savePicture } from "./pictures";
 import { createPairingCode, listScanners, ONLINE_FOR, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
 import {
@@ -137,30 +138,30 @@ app.use(requireUser);
 
 const household = (c: Ctx) => c.var.user.household_id;
 
-// Every waiting scan of the same barcode shares one photo.
-const SHARED_PHOTO = `WHERE p.household_id = s.household_id
-    AND (p.scan_id = s.id OR (s.status = 'needs_you' AND p.scan_id IN
-      (SELECT o.id FROM scans o WHERE o.household_id = s.household_id AND o.gtin = s.gtin AND o.status = 'needs_you')))
-    ORDER BY p.scan_id = s.id DESC LIMIT 1`;
+/** The scan whose row in a table of photos belongs to scan s: its own, or that of another waiting scan of the same barcode. */
+const sharedBy = (table: string) => `COALESCE(
+    (SELECT o.scan_id FROM ${table} o WHERE o.household_id = s.household_id AND o.scan_id = s.id),
+    CASE WHEN s.status = 'needs_you' THEN (SELECT o.scan_id FROM scans w JOIN ${table} o ON o.household_id = w.household_id AND o.scan_id = w.id
+      WHERE w.household_id = s.household_id AND w.gtin = s.gtin AND w.status = 'needs_you' LIMIT 1) END)`;
 const SCAN_ROWS = `
   SELECT s.*, COALESCE(i.name, c.name) AS item_name, i.details, c.kroger_id, c.source,
     c.brand AS database_brand, c.name AS database_name, c.size AS database_size,
     k.size AS kroger_size, k.image_url AS kroger_picture, ${pictureOfItem("s")} AS image_url,
-    (SELECT p.scan_id FROM scan_photos p ${SHARED_PHOTO}) AS photo_id,
+    ${sharedBy("scan_photos")} AS photo_id,
     EXISTS (SELECT 1 FROM barcode_photos b WHERE b.household_id = s.household_id AND b.scan_id = s.id) AS barcode_photo,
-    (SELECT p.problem FROM photo_readings p ${SHARED_PHOTO}) AS reading_problem,
-    (SELECT ${READING_STATE} FROM photo_readings p ${SHARED_PHOTO}) AS reading_state,
-    (SELECT p.reading FROM photo_readings p ${SHARED_PHOTO}) AS reading
+    p.problem AS reading_problem, ${READING_STATE} AS reading_state, p.reading
   FROM scans s
   LEFT JOIN items i ON i.household_id = s.household_id AND i.gtin = s.gtin
   LEFT JOIN catalog c ON c.gtin = s.gtin
   LEFT JOIN kroger_products k ON k.product_id = COALESCE(s.product_id, c.kroger_id)
+  LEFT JOIN photo_readings p ON p.household_id = s.household_id AND p.scan_id = ${sharedBy("photo_readings")}
   WHERE s.household_id = ?`;
 const ATTENTION = "('needs_you', 'failed', 'check_cart')";
 
 app.get("/", async (c) => {
+  // The + makes it find these by status. Otherwise it goes through every scan by date, looking for 50.
   const attention = await c.env.DB.prepare(
-    `${SCAN_ROWS} AND s.status IN ${ATTENTION} ORDER BY s.scanned_at DESC LIMIT 50`,
+    `${SCAN_ROWS} AND s.status IN ${ATTENTION} AND s.bought_at IS NULL ORDER BY +s.scanned_at DESC LIMIT 50`,
   ).bind(household(c)).all<ScanRow>();
   const recent = await c.env.DB.prepare(
     `${SCAN_ROWS} AND s.status NOT IN ${ATTENTION} ORDER BY s.scanned_at DESC LIMIT 50`,
@@ -189,12 +190,12 @@ app.get("/live", async (c) => {
     `SELECT (SELECT COUNT(*) FROM scanners WHERE household_id = ?) AS scanners,
        (SELECT COUNT(*) FROM scanners WHERE household_id = ? AND last_seen > ?) AS online,
        (SELECT group_concat(s.id || s.status || COALESCE(t.checked_at, '')) FROM
-         (SELECT id, status, product_id, household_id FROM scans WHERE household_id = ? ORDER BY scanned_at DESC LIMIT 20) s
-         LEFT JOIN kroger_store k ON k.household_id = s.household_id
-         LEFT JOIN stock t ON t.location_id = k.location_id AND t.product_id = s.product_id) AS scans,
+         (SELECT id, status, product_id FROM scans WHERE household_id = ? ORDER BY scanned_at DESC LIMIT 20) s
+         LEFT JOIN stock t ON t.product_id = s.product_id
+           AND t.location_id = (SELECT location_id FROM kroger_store WHERE household_id = ?)) AS scans,
        (SELECT group_concat(scan_id || state) FROM
          (SELECT p.scan_id, ${READING_STATE} AS state FROM photo_readings p WHERE household_id = ? ORDER BY created_at DESC LIMIT 20)) AS readings`,
-  ).bind(household(c), household(c), Date.now() - ONLINE_FOR, household(c), household(c)).first();
+  ).bind(household(c), household(c), Date.now() - ONLINE_FOR, household(c), household(c), household(c)).first();
   return c.json(row);
 });
 
@@ -254,10 +255,10 @@ app.get("/scans/:id", async (c) => {
 
 app.get("/scans/:id/:photo{photo|barcode-photo}", async (c) => {
   const table = c.req.param("photo") === "photo" ? "scan_photos" : "barcode_photos";
-  const row = await c.env.DB.prepare(`SELECT jpeg FROM ${table} WHERE household_id = ? AND scan_id = ?`)
-    .bind(household(c), c.req.param("id")).first<{ jpeg: number[] }>();
+  const row = await c.env.DB.prepare(`SELECT hex(jpeg) AS jpeg FROM ${table} WHERE household_id = ? AND scan_id = ?`)
+    .bind(household(c), c.req.param("id")).first<{ jpeg: string }>();
   if (!row) return c.notFound();
-  return c.body(new Uint8Array(row.jpeg), 200, {
+  return c.body(fromHex(row.jpeg), 200, {
     "Content-Type": "image/jpeg",
     "Cache-Control": "private, max-age=3600",
   });
@@ -283,7 +284,7 @@ function outcome(s: Scan): Flash {
 /** After identifying one scan, goes on to the next unknown one, if there is any. */
 async function nextUnknown(c: Ctx): Promise<string> {
   const id = await c.env.DB.prepare(
-    "SELECT id FROM scans WHERE household_id = ? AND status = 'needs_you' ORDER BY scanned_at DESC LIMIT 1",
+    "SELECT id FROM scans WHERE household_id = ? AND status = 'needs_you' AND bought_at IS NULL ORDER BY scanned_at DESC LIMIT 1",
   ).bind(household(c)).first<string>("id");
   return id ? `/scans/${id}` : "/";
 }
@@ -434,7 +435,7 @@ app.post("/list/bought", async (c) => {
 });
 
 app.post("/list/undo", async (c) => {
-  await c.env.DB.prepare("UPDATE scans SET bought_at = NULL WHERE household_id = ? AND bought_at = ?")
+  await c.env.DB.prepare("UPDATE scans SET bought_at = NULL WHERE household_id = ? AND bought_at = ? AND status IN ('added', 'listed')")
     .bind(household(c), Number(await text(c, "at")) || 0).run();
   return c.redirect("/list", 303);
 });
@@ -505,7 +506,7 @@ const pick = (form: Record<string, unknown>, keys: string[]) =>
 app.get("/items/:gtin/photo", async (c) => {
   const row = await readPicture(c.env, household(c), c.req.param("gtin"));
   if (!row) return c.notFound();
-  return c.body(new Uint8Array(row.jpeg), 200, { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400" });
+  return c.body(fromHex(row.jpeg), 200, { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400" });
 });
 
 app.post("/items/:gtin/photo", async (c) => {

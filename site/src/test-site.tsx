@@ -10,7 +10,7 @@ import {
   getMode, MODES, PRODUCTS, readCart, setMode, startOver, withPretendKroger, type CartRow, type Mode,
 } from "./pretend-kroger";
 import { PRETEND_PHOTO } from "./pretend-photo";
-import { getScan, runScheduled, type Scan } from "./scans";
+import { getScan, onTheHour, runScheduled, type Scan } from "./scans";
 import { createPairingCode, findByToken, saveScanner, type Scanner } from "./scanners";
 import { newId } from "./crypto";
 
@@ -465,5 +465,5 @@ function markAsTest(req: Request, res: Response): Response {
 
 export default {
   fetch: async (req, env, ctx) => markAsTest(req, await app.fetch(req, await withPretendKroger(env), ctx)),
-  scheduled: (_event, env, ctx) => ctx.waitUntil(withPretendKroger(env).then(runScheduled)),
+  scheduled: (event, env, ctx) => ctx.waitUntil(withPretendKroger(env).then((e) => runScheduled(e, onTheHour(event)))),
 } satisfies ExportedHandler<Env>;
