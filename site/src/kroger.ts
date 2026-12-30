@@ -253,7 +253,7 @@ export function authorizeUrl(env: Env, state: string): string {
   })}`;
 }
 
-export async function finishSignIn(env: Env, household: string, code: string): Promise<void> {
+export async function finishSignIn(env: Env, household: string, userId: string, code: string): Promise<void> {
   const t = await requestToken(env, {
     grant_type: "authorization_code",
     code,
@@ -263,8 +263,8 @@ export async function finishSignIn(env: Env, household: string, code: string): P
   const now = Date.now();
   await env.DB.prepare(
     `INSERT OR REPLACE INTO kroger_auth
-       (household_id, access_token, refresh_token, expires_at, needs_reconnect, connected_at)
-     VALUES (?, ?, ?, ?, 0, ?)`,
+       (household_id, access_token, refresh_token, expires_at, needs_reconnect, connected_at, added_by)
+     VALUES (?, ?, ?, ?, 0, ?, ?)`,
   )
     .bind(
       household,
@@ -272,6 +272,7 @@ export async function finishSignIn(env: Env, household: string, code: string): P
       await encrypt(env, household, t.refresh_token),
       now + t.expires_in * 1000,
       now,
+      userId,
     )
     .run();
 }

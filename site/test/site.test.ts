@@ -128,7 +128,7 @@ class Person {
     call(path, { method: "POST", headers: { Origin: ORIGIN, Cookie: this.cookie }, body: new URLSearchParams(form) });
 
   async connectKroger(expiresAt = Date.now() + 1_800_000, token = `cart-of-${this.household}`) {
-    await env.DB.prepare("INSERT OR REPLACE INTO kroger_auth VALUES (?, ?, ?, ?, 0, 0)")
+    await env.DB.prepare("INSERT OR REPLACE INTO kroger_auth VALUES (?, ?, ?, ?, 0, 0, NULL)")
       .bind(this.household, await encrypt(env, this.household, token), await encrypt(env, this.household, "refresh"), expiresAt)
       .run();
   }
@@ -697,6 +697,15 @@ describe("scanners", () => {
     expect(last).toBe(429);
   });
 
+  test("a household can have only so many", async () => {
+    const early = await ann.pairingCode();
+    await env.DB.batch(Array.from({ length: 9 }, (_, i) =>
+      env.DB.prepare("INSERT INTO scanners (id, household_id, name, token_hash, created_at) VALUES (?1, ?2, ?1, ?1, 0)").bind(`s${i}`, ann.household)));
+    expect((await pairWith(early)).status).toBe(400);
+    expect((await ann.post("/scanners/new")).status).toBe(303);
+    expect(await count("scanners")).toBe(10);
+  });
+
   test("a removed or unknown scanner is refused", async () => {
     expect((await board.checkIn()).status).toBe(200);
     const id = await env.DB.prepare("SELECT id FROM scanners").first("id");
@@ -842,6 +851,37 @@ describe("accounts", () => {
     expect(await dan.page("/")).not.toContain("Milk");
   });
 
+  test("a Kroger login and AI key leave with the person who added them, and nobody else's do", async () => {
+    const link = (await (await ann.post("/household/invite")).text()).match(/\/join\/[0-9a-f]{64}/)![0];
+    const dan = await person("dan@example.com");
+    await dan.post(link);
+    const start = await dan.post("/kroger/connect");
+    const state = new URL(start.headers.get("Location")!).searchParams.get("state");
+    await call(`/kroger/callback?code=abc&state=${state}`, { headers: { Cookie: `${dan.cookie}; ${cookiesFrom(start)}` } });
+    const id = (email: string) => env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<string>("id");
+    const [annId, danId] = [await id("ann@example.com"), await id("dan@example.com")];
+    expect(await env.DB.prepare("SELECT added_by FROM kroger_auth").first("added_by")).toBe(danId);
+    await env.DB.prepare("INSERT INTO ai_keys (household_id, company, key, ending, added_at, added_by) VALUES (?, 'Claude', 'x', 'x', 0, ?)")
+      .bind(ann.household, annId).run();
+
+    await ann.post(`/household/${danId}/remove`);
+    expect(await count("kroger_auth")).toBe(0);
+    expect(await count("ai_keys")).toBe(1);
+    expect((await board.scan(MILK)).body.result).toBe("failed");
+    expect(cartAdds).toHaveLength(0);
+  });
+
+  test("links made before someone deletes their account stop working", async () => {
+    const invite = async (p: Person) => (await (await p.post("/household/invite")).text()).match(/\/join\/[0-9a-f]{64}/)![0];
+    const dan = await person("dan@example.com");
+    await dan.post(await invite(ann));
+    const link = await invite(dan);
+    await dan.post("/account/delete");
+    expect(await count("invites")).toBe(0);
+    const eve = await person("eve@example.com");
+    expect(await eve.page(link)).toContain("expired or was already used");
+  });
+
   test("joining can't silently abandon a household that has data", async () => {
     const bob = await person("bob@example.com");
     await Board.pairedTo(bob);
@@ -860,6 +900,49 @@ describe("accounts", () => {
     for (const t of ["item_photos", "users", "households", "sessions", "scans", "scan_photos", "items", "scanners", "kroger_auth", "kroger_store"]) {
       expect(await count(t), t).toBe(0);
     }
+  });
+});
+
+describe("limits on what one household can use", () => {
+  test("pictures share a fixed amount of space, which others don't use up", async () => {
+    const full = async (household: string) => {
+      const big = Array.from({ length: 50 }, (_, i) => String(i).padStart(13, "9"));
+      await env.DB.batch(big.flatMap((g) => [
+        env.DB.prepare("INSERT INTO items (household_id, gtin, created_at, updated_at) VALUES (?, ?, 0, 0)").bind(household, g),
+        env.DB.prepare("INSERT INTO item_photos VALUES (?, ?, zeroblob(1000000), 0)").bind(household, g),
+      ]));
+    };
+    const bob = await person("bob@example.com");
+    await full(bob.household);
+    const { id } = await board.scan(null);
+    expect((await board.photo(id, JPEG)).status).toBe(204);
+    await env.DB.prepare("DELETE FROM items WHERE household_id = ?").bind(bob.household).run();
+
+    await full(ann.household);
+    const next = await board.scan(null);
+    expect((await board.photo(next.id, JPEG)).status).toBe(413);
+    await board.scan(MILK);
+    await addPicture(ann, MILK_GTIN);
+    expect(await env.DB.prepare("SELECT 1 FROM item_photos WHERE gtin = ?").bind(MILK_GTIN).first()).toBeNull();
+  });
+
+  test("oversized requests are refused, whoever sends them", async () => {
+    const body = "x".repeat(10_000_001);
+    expect((await call("/api/device/pair", { method: "POST", body })).status).toBe(413);
+    expect((await call("/auth/dev", { method: "POST", headers: { Origin: ORIGIN }, body })).status).toBe(413);
+  });
+
+  test("typed barcodes can be looked up only so often", async () => {
+    const { id } = await board.scan(null);
+    const code = (i: number) => {
+      const digits = String(30000000000 + i);
+      const sum = [...digits].reduce((n, d, at) => n + Number(d) * (at % 2 ? 1 : 3), 0);
+      return digits + ((10 - (sum % 10)) % 10);
+    };
+    for (let i = 0; i < 25; i++) await ann.post(`/scans/${id}/barcode`, { code: code(i) });
+    const looked = await env.DB.prepare("SELECT COUNT(*) AS n FROM catalog WHERE gtin LIKE '0300000%'").first<number>("n");
+    expect(looked).toBeGreaterThan(0);
+    expect(looked).toBeLessThanOrEqual(20);
   });
 });
 

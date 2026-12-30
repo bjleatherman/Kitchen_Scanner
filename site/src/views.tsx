@@ -781,7 +781,7 @@ export const Settings: FC<{
               </div>
             </div>
             {members.length > 1 && (m.id === me
-              ? <Confirm label="Leave" question="You'll start over with an empty household. The scans, scanners and cart stay here." action={`/household/${m.id}/remove`} yes="Leave household" />
+              ? <Confirm label="Leave" question="You'll start over with an empty household. The scans and scanners stay here. A Kroger account or AI key that you added leaves with you." action={`/household/${m.id}/remove`} yes="Leave household" />
               : <Confirm label="Remove" question={`${m.name ?? m.email} will no longer see your scans or add to your cart.`} action={`/household/${m.id}/remove`} yes="Remove" />)}
           </li>
         ))}

@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import type { Child } from "hono/jsx";
 import { secureHeaders } from "hono/secure-headers";
 import {
@@ -22,8 +23,8 @@ import {
 import {
   chooseReaders, cleanReading, fullName, loadAi, queueReading, readPhoto, READING_STATE, removeKey, saveClaudeKey, searchWords, sawProduct, type Reading,
 } from "./photo-reader";
-import { isJpeg, MAX_PHOTO, pictureOfItem, readPicture, removePicture, savePicture } from "./pictures";
-import { createPairingCode, listScanners, ONLINE_FOR, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
+import { hasRoom, isJpeg, MAX_PHOTO, pictureOfItem, readPicture, removePicture, savePicture } from "./pictures";
+import { canAddScanner, createPairingCode, listScanners, ONLINE_FOR, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
 import {
   checkStock, getStore, knownStock, searchAtStore, setFulfillment, setStore, warmStock, type HouseholdStore,
 } from "./stock";
@@ -62,6 +63,8 @@ app.use(async (c, next) => {
   if (!c.res.headers.has("Cache-Control")) c.header("Cache-Control", "private, no-store");
 });
 app.use(sameSiteOnly);
+// Far above what any form needs. Those that take a photo have their own, lower limit.
+app.use(bodyLimit({ maxSize: 10_000_000, onError: (c) => c.text("That's too large", 413) }));
 
 // ---- A message carried over to the next page ----
 
@@ -341,6 +344,12 @@ app.post("/scans/:id/barcode", async (c) => {
   }
   // Say what a new number is before anything is bought.
   if (gtin !== (await text(c, "shown"))) {
+    // Each lookup can ask every database, and all households share their allowances.
+    const { success } = await c.env.LIMIT_SEARCH.limit({ key: household(c) });
+    if (!success) {
+      flash(c, { text: "That's a lot of searches. Try again in a minute.", bad: true });
+      return again(`?code=${code}`);
+    }
     await lookUp(c.env, gtin).catch((e) => console.warn("Looking up a typed number failed:", e));
     return again(`?code=${code}`);
   }
@@ -517,7 +526,9 @@ app.post("/items/:gtin/photo", async (c) => {
   const tooBig = Number(c.req.header("Content-Length") ?? 0) > MAX_PHOTO + 10_000;
   const form = tooBig ? {} : await c.req.parseBody();
   const jpeg = form.photo instanceof File ? new Uint8Array(await form.photo.arrayBuffer()) : null;
-  if (jpeg && isJpeg(jpeg)) {
+  if (jpeg && isJpeg(jpeg) && !(await hasRoom(c.env, household(c), jpeg.length))) {
+    flash(c, { text: "Your household's space for pictures is full. Remove some of your own pictures first.", bad: true });
+  } else if (jpeg && isJpeg(jpeg)) {
     await savePicture(c.env, household(c), gtin, jpeg);
     flash(c, { text: "Picture saved." });
   } else {
@@ -605,7 +616,7 @@ app.post("/settings/photos", async (c) => {
 app.post("/settings/photos/claude", async (c) => {
   const { success } = await c.env.LIMIT_SEARCH.limit({ key: `ai-key:${household(c)}` });
   const error = success
-    ? await saveClaudeKey(c.env, household(c), await text(c, "key", 400))
+    ? await saveClaudeKey(c.env, household(c), c.var.user.id, await text(c, "key", 400))
     : "That's a lot of tries. Try again in a minute.";
   if (error) return photoReading(c, error);
   flash(c, { text: "The key works. Now choose your models." });
@@ -644,8 +655,12 @@ app.post("/store/fulfillment", async (c) => {
 });
 
 app.get("/scanners/new", (c) => c.redirect("/settings"));
-app.post("/scanners/new", async (c) =>
-  page(
+app.post("/scanners/new", async (c) => {
+  if (!(await canAddScanner(c.env, household(c)))) {
+    flash(c, { text: "You have as many scanners as a household can have. Remove one first.", bad: true });
+    return c.redirect("/settings", 303);
+  }
+  return page(
     c,
     "Add a scanner",
     <PairingCode
@@ -654,8 +669,8 @@ app.post("/scanners/new", async (c) =>
       scanners={(await listScanners(c.env, household(c))).length}
     />,
     { ...toSettings, lead: "Your phone shows the scanner a QR code, so there's nothing to type on the scanner." },
-  ),
-);
+  );
+});
 app.get("/scanners/:id", async (c) => {
   const scanner = (await listScanners(c.env, household(c))).find((s) => s.id === c.req.param("id"));
   if (!scanner) return c.notFound();
@@ -718,7 +733,7 @@ app.get("/kroger/callback", async (c) => {
   const code = c.req.query("code");
   if (!started || !code) return c.redirect("/settings?notice=connect-failed");
   try {
-    await finishSignIn(c.env, household(c), code);
+    await finishSignIn(c.env, household(c), c.var.user.id, code);
   } catch (e) {
     console.error("Kroger sign-in failed", e instanceof Error ? e.message : e);
     return c.redirect("/settings?notice=connect-failed");

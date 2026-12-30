@@ -75,14 +75,21 @@ async function readWithChosen(ai: Ai, jpegs: Uint8Array[]): Promise<{ reading: R
   return best ?? { problem: problems.join(" ") || "No AI model is set up to read it." };
 }
 
+/** Counts one more reading today. Returns false, and counts nothing, if the household is at its limit. */
+async function countReading(env: Env, household: string, limit = MAX_A_DAY): Promise<boolean> {
+  const counted = await env.DB.prepare(
+    `INSERT INTO photo_counts (household_id, day, photos) VALUES (?, ?, 1)
+     ON CONFLICT DO UPDATE SET photos = CASE WHEN day = excluded.day THEN photos + 1 ELSE 1 END, day = excluded.day
+     WHERE day <> excluded.day OR photos < ? RETURNING photos`,
+  ).bind(household, Math.floor(Date.now() / DAY), limit).first();
+  return counted !== null;
+}
+
 /** Marks a scan's photo as waiting to be read. Returns false if no model is set up, or the day's limit is reached. */
 export async function queueReading(env: Env, household: string, scan: string): Promise<boolean> {
   if (!(await loadAi(env, household)).readers.length) return false;
+  if (!(await countReading(env, household))) return false;
   const now = Date.now();
-  const today = await env.DB.prepare(
-    "SELECT COALESCE(SUM(MAX(tries, 1)), 0) AS n FROM photo_readings WHERE household_id = ? AND updated_at > ?",
-  ).bind(household, now - DAY).first<number>("n");
-  if ((today ?? 0) >= MAX_A_DAY) return false;
   await env.DB.prepare(
     `INSERT INTO photo_readings (household_id, scan_id, state, created_at, updated_at) VALUES (?, ?, 'waiting', ?, ?)
      ON CONFLICT DO UPDATE SET state = 'waiting', problem = NULL, updated_at = excluded.updated_at`,
@@ -122,5 +129,9 @@ export async function retryReadings(env: Env): Promise<void> {
     `SELECT household_id, scan_id FROM photo_readings WHERE state = 'waiting' AND updated_at < ?
      ORDER BY updated_at LIMIT 3`,
   ).bind(Date.now() - RETRY_AFTER).all<{ household_id: string; scan_id: string }>();
-  for (const r of results) await readPhoto(env, r.household_id, r.scan_id);
+  for (const r of results) {
+    // Tries of a photo that was already let in, so they count but aren't refused.
+    await countReading(env, r.household_id, Number.MAX_SAFE_INTEGER);
+    await readPhoto(env, r.household_id, r.scan_id);
+  }
 }
