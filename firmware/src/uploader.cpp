@@ -13,6 +13,7 @@
 
 #include "config.h"
 #include "saved.h"
+#include "wifi_help.h"
 
 namespace uploader {
 namespace {
@@ -163,23 +164,19 @@ void send(const Job &job) {
   if (wanted && job.photo.jpeg) sendJobPhoto(job);
 }
 
-// Trades the code from the site for this scanner's own token.
-void pair() {
-  while (WiFi.status() != WL_CONNECTED) delay(500);
-  JsonDocument body, reply;
-  body["code"] = config.pairingCode;
-  const int status = untilAnswered([&] { return postJson("/api/device/pair", body, reply); }, nullptr);
-  const char *token = reply["token"] | "";
-  if (status != 200 || !*token) {
-    saved::dropPairingCode();
-    saved::restartIntoSetup("That pairing code is wrong or has expired. Get a new one from the website.");
-  }
-  config.token = token;
-  saved::saveToken(config.token);
+// Counts how often in a row the router turned the password down, until the first time it works.
+std::atomic<int> refusals{0};
+std::atomic<bool> everJoined{false};
+constexpr int REFUSALS_ARE_FINAL = 5;
+
+void watchWifi(arduino_event_id_t event, arduino_event_info_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) everJoined = true;
+  if (event != ARDUINO_EVENT_WIFI_STA_DISCONNECTED) return;
+  const auto trouble = wifi_help::fromReason(info.wifi_sta_disconnected.reason);
+  if (trouble != wifi_help::Trouble::None) refusals = trouble == wifi_help::Trouble::Password ? refusals + 1 : 0;
 }
 
 void run(void *) {
-  if (config.token.empty()) pair();
   uint32_t lastCheckIn = 0;
   bool checkedIn = false;
   while (true) {
@@ -188,6 +185,11 @@ void run(void *) {
       send(*job);
       free(job->photo.jpeg);
       delete job;
+    }
+    // The password was right when it was set up, so the router's has changed. Waiting won't help.
+    // Only with nothing left to send, because restarting forgets it.
+    if (!everJoined && refusals >= REFUSALS_ARE_FINAL && !uxQueueMessagesWaiting(jobs)) {
+      saved::restartIntoSetup((config.ssid + " no longer accepts the saved password. Enter the new one.").c_str());
     }
     if (WiFi.status() == WL_CONNECTED && (!checkedIn || millis() - lastCheckIn >= CHECK_IN_EVERY_MS)) {
       checkIn();
@@ -199,6 +201,15 @@ void run(void *) {
 
 }  // namespace
 
+int pair(const std::string &code, std::string &token) {
+  secureClient.useBuiltinCACertBundle();
+  JsonDocument body, reply;
+  body["code"] = code;
+  const int status = postJson("/api/device/pair", body, reply);
+  token = reply["token"] | "";
+  return status;
+}
+
 void begin() {
   jobs = xQueueCreate(MAX_QUEUED_SCANS, sizeof(Job *));
   results = xQueueCreate(8, sizeof(Result));
@@ -206,6 +217,7 @@ void begin() {
   secureClient.useBuiltinCACertBundle();
   http.setReuse(true);  // skips the slow secure handshake when scans come close together
   config = saved::load();
+  WiFi.onEvent(watchWifi);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(config.ssid.c_str(), config.password.c_str());

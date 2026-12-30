@@ -7,6 +7,7 @@
 #include "camera_reads.h"
 #include "photo_countdown.h"
 #include "scan_gate.h"
+#include "wifi_help.h"
 
 static int checks = 0, failures = 0;
 
@@ -238,6 +239,24 @@ static void testPhotoCountdown() {
   CHECK(!lights.running() && lights.update(9000) == Step::Idle);
 }
 
+static void testWifiHelp() {
+  using namespace wifi_help;
+  CHECK(fromReason(15) == Trouble::Password && fromReason(202) == Trouble::Password);
+  CHECK(fromReason(201) == Trouble::NotFound);
+  CHECK(fromReason(211) == Trouble::Security);
+  CHECK(fromReason(8) == Trouble::None);
+  CHECK(fromReason(200) == Trouble::Weak);
+  const std::vector<std::string> seen = {"Home", "Cafe ", "home-5G"};
+  CHECK(bestName("Home", seen) == "Home");
+  CHECK(bestName("home ", seen) == "Home");
+  CHECK(bestName("Cafe", seen) == "Cafe ");
+  CHECK(bestName("Hidden", seen) == "Hidden");
+  CHECK(passwordProblem("short").find("has 5") != std::string::npos);
+  CHECK(passwordProblem("").empty() && passwordProblem("12345678").empty());
+  CHECK(explain(Trouble::Password, "Home", "secret12 ").find("space") != std::string::npos);
+  CHECK(explain(Trouble::Password, "Home", "secret12").find("space") == std::string::npos);
+}
+
 int main(int argc, char **argv) {
   testBarcodes(argc > 1 ? argv[1] : "../shared/barcode-vectors.tsv");
   testDropsReadsWithNoItem();
@@ -249,6 +268,7 @@ int main(int argc, char **argv) {
   testRemembersOnlyRecentCodes();
   testCameraReads();
   testPhotoCountdown();
+  testWifiHelp();
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

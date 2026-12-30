@@ -81,9 +81,9 @@ pio run -e device -t upload && pio device monitor
 The same build goes on every scanner. Its lights blink blue until it is set up:
 
 1. On the site, open Settings and choose **Add a scanner** to get a code.
-2. On a phone, join the Wi-Fi network called **Kitchen Scanner** and fill in the page that opens.
+2. On a phone, join the Wi-Fi network called **Kitchen Scanner** and fill in the page that opens. The scanner tries the Wi-Fi and the code while you wait, and the page says what to fix if either is wrong.
 
-To change the Wi-Fi or move the scanner to another account later, hold the BOOT button for 3 seconds.
+To change the Wi-Fi or move the scanner to another account later, hold the BOOT button for 3 seconds. If the router stops accepting the saved password after a restart, the scanner opens setup by itself and says so on the page.
 
 To test against your computer instead of the live site, start the site with `npm run dev -- --ip 0.0.0.0`, then use your computer's address:
 

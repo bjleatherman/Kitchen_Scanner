@@ -23,7 +23,6 @@ Config load() {
   change([&](Preferences &p) {
     c.ssid = get(p, "ssid");
     c.password = get(p, "password");
-    c.pairingCode = get(p, "code");
     c.token = get(p, "token");
   });
   return c;
@@ -36,22 +35,8 @@ void saveNetwork(const std::string &ssid, const std::string &password) {
   });
 }
 
-void savePairingCode(const std::string &code) {
-  change([&](Preferences &p) {
-    p.remove("token");
-    p.putString("code", code.c_str());
-  });
-}
-
 void saveToken(const std::string &token) {
-  change([&](Preferences &p) {
-    p.putString("token", token.c_str());
-    p.remove("code");
-  });
-}
-
-void dropPairingCode() {
-  change([](Preferences &p) { p.remove("code"); });
+  change([&](Preferences &p) { p.putString("token", token.c_str()); });
 }
 
 void restartIntoSetup(const char *problem) {
@@ -67,8 +52,9 @@ bool takeSetupRequest(std::string &problem) {
   change([&](Preferences &p) {
     asked = p.getBool("setup", false);
     problem = get(p, "problem");
-    p.remove("setup");
-    p.remove("problem");
+    // Removing what isn't there prints an error.
+    if (p.isKey("setup")) p.remove("setup");
+    if (p.isKey("problem")) p.remove("problem");
   });
   return asked;
 }
