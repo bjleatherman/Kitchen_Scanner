@@ -9,7 +9,7 @@ import type { Ai } from "./settings";
 /** The text a model answered, and how much it was given and wrote. */
 export interface Answer { text: string; tokensIn: number; tokensOut: number }
 
-export type Ask = (ai: Ai, model: string, jpeg: Uint8Array, signal: AbortSignal) => Promise<Answer>;
+export type Ask = (ai: Ai, model: string, jpegs: Uint8Array[], signal: AbortSignal) => Promise<Answer>;
 
 /** Every one but Cloudflare needs a key, saved per household in ai_keys. */
 export type Company = "Cloudflare" | "Claude";

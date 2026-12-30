@@ -41,6 +41,8 @@ export type ScanRow = Scan & {
   /** "stuck" means that the last try failed, and there will be another. */
   reading_state: "waiting" | "stuck" | "done" | "failed" | null;
   reading_problem: string | null;
+  /** 1 if there is also a picture of the barcode that couldn't be read. */
+  barcode_photo: number;
   reading: string | null;
 };
 
@@ -276,7 +278,7 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
   </section>
 );
 
-const FIELDS: [name: Exclude<keyof Reading, "unsure">, label: string, hint?: string][] = [
+const FIELDS: [name: Exclude<keyof Reading, "unsure" | "barcode">, label: string, hint?: string][] = [
   ["brand", "Brand"],
   ["product", "Product"],
   ["variety", "Flavor or kind"],
@@ -311,7 +313,32 @@ const Details: FC<{ scan: ScanRow; reading: Reading | null; fromPhoto: boolean }
   </section>
 );
 
-export const Identify: FC<{ scan: ScanRow; waiting: number; canRead: boolean; picker: PickerProps }> = ({ scan, waiting, canRead, picker }) => {
+/** A barcode's number as the AI or a person read it. gtin is null if it can't be right. */
+export interface ReadNumber { digits: string; gtin: string | null; product: { name: string; size: string | null } | null }
+
+const BarcodeNumber: FC<{ scan: ScanRow; number: ReadNumber }> = ({ scan, number: { digits, gtin, product } }) => (
+  <section id="barcode">
+    <h2>Barcode number</h2>
+    <form method="post" action={`/scans/${scan.id}/barcode`} class="card stack">
+      {gtin && (
+        <p>
+          {product ? <>This number is <strong>{[product.name, product.size].filter(Boolean).join(", ")}</strong>.</> : "No database knows this number."}
+        </p>
+      )}
+      {digits && !gtin && <p class="unsure"><Icon name="question" />At least one digit is missing or wrong.</p>}
+      <label>
+        Digits under the barcode
+        <input name="code" value={digits} inputmode="numeric" autocomplete="off" maxlength={30} required />
+        <small>{digits ? "These can be misread, so check each one against the picture." : "Type them in if you can read them."}</small>
+      </label>
+      <input type="hidden" name="shown" value={gtin ?? ""} />
+      <button class={gtin ? undefined : "quiet"}>{gtin ? "It's right, use it" : "Look it up"}</button>
+      {gtin && <small>Then it's treated as if the scanner had read it.</small>}
+    </form>
+  </section>
+);
+
+export const Identify: FC<{ scan: ScanRow; waiting: number; number: ReadNumber; canRead: boolean; picker: PickerProps }> = ({ scan, waiting, number, canRead, picker }) => {
   const picture = pictureOf(scan);
   const saved = scan.details ? (JSON.parse(scan.details) as Reading) : null;
   const read = readingOf(scan);
@@ -326,11 +353,16 @@ export const Identify: FC<{ scan: ScanRow; waiting: number; canRead: boolean; pi
               <img class="photo" src={picture} alt={scan.photo_id ? "Photo from your scanner" : ""} />
             </Zoom>
           )}
+          {scan.barcode_photo === 1 && (
+            <Zoom src={`/scans/${scan.id}/barcode-photo`} name="the barcode">
+              <img class="photo" src={`/scans/${scan.id}/barcode-photo`} alt="The barcode that couldn't be read" />
+            </Zoom>
+          )}
           <div>
             {scan.item_name && <strong>{scan.item_name}</strong>}
             {scan.gtin
               ? <small>Barcode {scan.gtin}</small>
-              : <small>No barcode, so this choice can't be remembered for next time.</small>}
+              : <small>No barcode was read, so this can't be remembered for next time unless you give its number.</small>}
             {scan.detail && scan.gtin && <small>{scan.detail}</small>}
             {waiting > 1 && <p>Scanned {waiting} times. Picking a product adds {waiting}.</p>}
           </div>
@@ -348,6 +380,7 @@ export const Identify: FC<{ scan: ScanRow; waiting: number; canRead: boolean; pi
         </div>
       </div>
       <div>
+        {!scan.gtin && (scan.photo_id || scan.barcode_photo === 1) && <BarcodeNumber scan={scan} number={number} />}
         {scan.photo_id || saved ? (
           <Details scan={scan} reading={saved ?? seen} fromPhoto={!saved && seen !== null} />
         ) : null}

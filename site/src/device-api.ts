@@ -1,7 +1,8 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { fillInName } from "./catalog";
 import type { Env } from "./env";
 import { queueReading, readPhoto } from "./photo-reader";
-import { fillInName, getScan, receiveScan, wantsPhoto, type ScanStatus } from "./scans";
+import { getScan, receiveScan, wantsPhoto, type Scan, type ScanStatus } from "./scans";
 import { findByToken, pair, type Scanner } from "./scanners";
 import { warmStock } from "./stock";
 
@@ -25,7 +26,9 @@ const MAX_PHOTO = 1_000_000;
 const NAME_WAIT_MS = 2000;
 const SCAN_ID = /^[0-9a-f]{32}$/;
 
-export const deviceApi = new Hono<{ Bindings: Env; Variables: { scanner: Scanner } }>();
+type Device = { Bindings: Env; Variables: { scanner: Scanner } };
+
+export const deviceApi = new Hono<Device>();
 
 // The only request a scanner can make before it has a token.
 deviceApi.post("/pair", async (c) => {
@@ -85,10 +88,11 @@ deviceApi.post("/scans", async (c) => {
   });
 });
 
-deviceApi.put("/scans/:id/photo", async (c) => {
+/** Saves a scan's photo. Returns the scan, or the answer to give when there is nothing to save. */
+async function savePhoto(c: Context<Device>, table: "scan_photos" | "barcode_photos"): Promise<Scan | Response> {
   const length = Number(c.req.header("Content-Length"));
   if (!length || length > MAX_PHOTO) return c.json({ error: "photo too large" }, 413);
-  const scan = await getScan(c.env, c.var.scanner.household_id, c.req.param("id"));
+  const scan = await getScan(c.env, c.var.scanner.household_id, c.req.param("id")!);
   if (!scan) return c.json({ error: "no such scan" }, 404);
   // Already dealt with, so the photo is no longer needed. The board can drop it.
   if (scan.status !== "needs_you") return c.body(null, 204);
@@ -98,12 +102,24 @@ deviceApi.put("/scans/:id/photo", async (c) => {
     return c.json({ error: "not a JPEG" }, 400);
   }
   await c.env.DB.prepare(
-    "INSERT OR REPLACE INTO scan_photos (household_id, scan_id, jpeg, created_at) VALUES (?, ?, ?, ?)",
+    `INSERT OR REPLACE INTO ${table} (household_id, scan_id, jpeg, created_at) VALUES (?, ?, ?, ?)`,
   )
     .bind(scan.household_id, scan.id, jpeg, Date.now())
     .run();
-  if (await queueReading(c.env, scan.household_id, scan.id)) {
-    c.executionCtx.waitUntil(readPhoto(c.env, scan.household_id, scan.id));
+  return scan;
+}
+
+// Comes before the photo of the front, whose arrival starts the reading of both.
+deviceApi.put("/scans/:id/barcode-photo", async (c) => {
+  const saved = await savePhoto(c, "barcode_photos");
+  return saved instanceof Response ? saved : c.body(null, 204);
+});
+
+deviceApi.put("/scans/:id/photo", async (c) => {
+  const saved = await savePhoto(c, "scan_photos");
+  if (saved instanceof Response) return saved;
+  if (await queueReading(c.env, saved.household_id, saved.id)) {
+    c.executionCtx.waitUntil(readPhoto(c.env, saved.household_id, saved.id));
   }
   return c.body(null, 204);
 });

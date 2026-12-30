@@ -1,6 +1,6 @@
 import { base64 } from "./base64";
 import type { Ask } from "./models";
-import { ASK, SCHEMA, SYSTEM } from "./prompt";
+import { ask, SCHEMA, SYSTEM } from "./prompt";
 
 /** The part of the answer that is used. Models that write JSON may return it already parsed. */
 interface Output {
@@ -10,15 +10,15 @@ interface Output {
 }
 
 /** Any Cloudflare Workers AI model that takes chat messages with pictures. */
-export const cloudflare: Ask = async ({ env }, model, jpeg, signal) => {
+export const cloudflare: Ask = async ({ env }, model, jpegs, signal) => {
   const input = {
     messages: [
       { role: "system", content: SYSTEM },
       {
         role: "user",
         content: [
-          { type: "image_url", image_url: { url: `data:image/jpeg;base64,${base64(jpeg)}` } },
-          { type: "text", text: ASK },
+          ...jpegs.map((jpeg) => ({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${base64(jpeg)}` } })),
+          { type: "text", text: ask(jpegs.length) },
         ],
       },
     ],

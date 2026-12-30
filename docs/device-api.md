@@ -40,6 +40,10 @@ A JPEG of up to 1 MB, sent only when `want_photo` was true. Answers `204`, then 
 
 `want_photo` is true when nobody knows the item: no barcode was read, or no database has a name for it. It is false if an earlier scan of the same barcode already has a photo waiting. The photo should show the front of the package, so the board first gives the person `turn_ms` to turn it around. It doesn't ask about a scan that is more than 10 seconds old. The photo is deleted once the scan is dealt with, or after 30 days.
 
+## `PUT /api/device/scans/{scan_id}/barcode-photo`
+
+The same, for the picture of a barcode that couldn't be read. Only for scans without a `code`, and sent before the photo of the front, because the AI starts on both when that one arrives. It is optional.
+
 ## `POST /api/device/check-in`
 
 Sent every 5 minutes with `firmware`, `rssi` and `queue_length`. The answer holds this scanner's settings:

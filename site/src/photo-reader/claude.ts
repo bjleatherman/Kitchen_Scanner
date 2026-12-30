@@ -1,10 +1,10 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { base64 } from "./base64";
 import type { Ask } from "./models";
-import { ASK, SCHEMA, SYSTEM } from "./prompt";
+import { ask, SCHEMA, SYSTEM } from "./prompt";
 
 /** Claude, through Anthropic's API. Needs an API key; a claude.ai subscription can't be used by an app. */
-export const claude: Ask = async (ai, model, jpeg, signal) => {
+export const claude: Ask = async (ai, model, jpegs, signal) => {
   // The next model in line, or the 5-minute job, is the second try.
   const client = new Anthropic({ apiKey: ai.keys.Claude, maxRetries: 0 });
   const message = await client.messages.create(
@@ -17,8 +17,10 @@ export const claude: Ask = async (ai, model, jpeg, signal) => {
         {
           role: "user",
           content: [
-            { type: "image", source: { type: "base64", media_type: "image/jpeg", data: base64(jpeg) } },
-            { type: "text", text: ASK },
+            ...jpegs.map((jpeg) => (
+              { type: "image", source: { type: "base64", media_type: "image/jpeg", data: base64(jpeg) } } as const
+            )),
+            { type: "text", text: ask(jpegs.length) },
           ],
         },
       ],

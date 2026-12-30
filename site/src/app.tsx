@@ -4,6 +4,8 @@ import { secureHeaders } from "hono/secure-headers";
 import {
   acceptInvite, createInvite, deleteAccount, findInvite, hasOwnData, members, removeMember,
 } from "./accounts";
+import { parseBarcode } from "./barcode";
+import { lookUp } from "./catalog";
 import { deviceApi } from "./device-api";
 import { DAY, type App, type Ctx } from "./env";
 import {
@@ -14,7 +16,7 @@ import {
   auth, devLogin, finishState, googleReady, hasInvite, rememberInvite, requireUser, sameSiteOnly, setSafeCookie, startState, takeCookie,
 } from "./login";
 import {
-  addListEntry, confirmInCart, describeItem, dismissScan, getScan, pickProduct, putOnList, retryScan, setItemProduct, undoDismiss,
+  addListEntry, confirmInCart, describeItem, dismissScan, getScan, pickProduct, putOnList, retryScan, setItemProduct, undoDismiss, useBarcode,
   type Picked, type Scan,
 } from "./scans";
 import {
@@ -142,6 +144,7 @@ const SHARED_PHOTO = `WHERE p.household_id = s.household_id
 const SCAN_ROWS = `
   SELECT s.*, COALESCE(i.name, c.name) AS item_name, i.details, c.image_url,
     (SELECT p.scan_id FROM scan_photos p ${SHARED_PHOTO}) AS photo_id,
+    EXISTS (SELECT 1 FROM barcode_photos b WHERE b.household_id = s.household_id AND b.scan_id = s.id) AS barcode_photo,
     (SELECT p.problem FROM photo_readings p ${SHARED_PHOTO}) AS reading_problem,
     (SELECT ${READING_STATE} FROM photo_readings p ${SHARED_PHOTO}) AS reading_state,
     (SELECT p.reading FROM photo_readings p ${SHARED_PHOTO}) AS reading
@@ -219,6 +222,17 @@ app.get("/scans/:id", async (c) => {
     : 1;
   const saved = scan.details ? (JSON.parse(scan.details) as Reading) : null;
   const query = c.req.query("q") ?? (saved ? searchWords(saved) : scan.item_name) ?? "";
+  // Read by the AI, or typed in here and looked up a moment ago.
+  const digits = c.req.query("code") ?? (scan.reading ? (JSON.parse(scan.reading) as Reading).barcode : "") ?? "";
+  const gtin = parseBarcode(digits);
+  const number = {
+    digits,
+    gtin,
+    product: gtin
+      ? await c.env.DB.prepare("SELECT name, size FROM catalog WHERE gtin = ? AND name IS NOT NULL")
+          .bind(gtin).first<{ name: string; size: string | null }>()
+      : null,
+  };
   return page(
     c,
     "What is this?",
@@ -226,14 +240,16 @@ app.get("/scans/:id", async (c) => {
       scan={scan}
       canRead={(await loadAi(c.env, household(c))).readers.length > 0}
       waiting={waiting ?? 1}
+      number={number}
       picker={{ action: `/scans/${scan.id}/pick`, button: "Add", query, ...(await search(c, query, await getStore(c.env, household(c)))) }}
     />,
     { back: { href: "/", label: "Scans" }, lead: scan.gtin ? "Pick it once, and it's remembered." : undefined },
   );
 });
 
-app.get("/scans/:id/photo", async (c) => {
-  const row = await c.env.DB.prepare("SELECT jpeg FROM scan_photos WHERE household_id = ? AND scan_id = ?")
+app.get("/scans/:id/:photo{photo|barcode-photo}", async (c) => {
+  const table = c.req.param("photo") === "photo" ? "scan_photos" : "barcode_photos";
+  const row = await c.env.DB.prepare(`SELECT jpeg FROM ${table} WHERE household_id = ? AND scan_id = ?`)
     .bind(household(c), c.req.param("id")).first<{ jpeg: number[] }>();
   if (!row) return c.notFound();
   return c.body(new Uint8Array(row.jpeg), 200, {
@@ -308,6 +324,36 @@ app.post("/scans/:id/details", async (c) => {
   await putOnList(c.env, scan, fullName(details));
   flash(c, outcome((await getScan(c.env, household(c), scan.id)) ?? scan));
   return c.redirect(await nextUnknown(c), 303);
+});
+
+/** The number under a barcode that the scanner couldn't read, once a person has checked it. */
+app.post("/scans/:id/barcode", async (c) => {
+  const scan = await getScan(c.env, household(c), c.req.param("id"));
+  if (!scan) return c.notFound();
+  if (scan.status !== "needs_you" || scan.gtin) return c.redirect("/", 303);
+  const code = (await text(c, "code")).replace(/\D/g, "");
+  const gtin = parseBarcode(code);
+  const again = (params: string) => c.redirect(`/scans/${scan.id}${params}#barcode`, 303);
+  if (!gtin) {
+    flash(c, { text: "Those digits don't add up, so at least one is wrong. Check them against the picture.", bad: true });
+    return again(`?code=${code}`);
+  }
+  // Say what a new number is before anything is bought.
+  if (gtin !== (await text(c, "shown"))) {
+    await lookUp(c.env, gtin).catch((e) => console.warn("Looking up a typed number failed:", e));
+    return again(`?code=${code}`);
+  }
+  const work = useBarcode(c.env, scan, gtin);
+  c.executionCtx.waitUntil(work.catch(() => {}));
+  await work;
+  const after = (await getScan(c.env, household(c), scan.id)) ?? scan;
+  if (after.status === "needs_you") {
+    flash(c, { text: "Barcode saved. Now say what it is, and it's known from then on." });
+    return c.redirect(`/scans/${scan.id}`, 303);
+  }
+  if (after.status === "added") c.executionCtx.waitUntil(warmStock(c.env, household(c), after.product_id));
+  flash(c, outcome(after));
+  return c.redirect(outcome(after).bad ? "/" : await nextUnknown(c), 303);
 });
 
 app.post("/scans/:id/read", async (c) => {

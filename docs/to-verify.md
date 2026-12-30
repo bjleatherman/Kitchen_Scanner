@@ -51,6 +51,7 @@ Tested with pretend AI answers and simulated distance readings, never with a rea
 
 - [ ] Gemma 4 on Cloudflare accepts the photo and answers in the asked format. Try it on the test site: **Simulate**, **Compare photo readers**.
 - [ ] Which model reads real packages best, above all the size and flavor.
+- [ ] An unreadable barcode arrives as a second photo, and the AI copies its digits correctly. Count how often it's wrong.
 - [ ] The scanner's photos are sharp and bright enough for small print.
 - [ ] 5 seconds is enough to turn a package around, and "held still" doesn't fire too early.
 - [ ] A scanner-module build has room in memory for its larger photos (1600 x 1200).

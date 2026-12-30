@@ -160,7 +160,7 @@ static std::string photoOnlyScan;  // sent for the item now in view, if its barc
 static PhotoCountdown turning;
 static std::string lastScan;         // the newest one sent, the only one worth asking about
 static std::string turningScan;      // the scan the photo is for. Empty if no barcode was read
-static camera::Photo barcodeSide;    // kept in case the person leaves, when no barcode was read
+static camera::Photo barcodeSide;    // sent too when no barcode was read, for a second try on the site
 static bool alreadyAsked = false;    // about the item now in view
 
 #ifdef CAMERA_READER
@@ -204,8 +204,10 @@ static void continueTurning() {
     feedback::show(photo.jpeg ? Event::PhotoTaken : Event::NeedsYou);
     if (!turningScan.empty()) {
       uploader::sendPhoto(turningScan, photo);
-    } else if (photo.jpeg) {
-      photoOnlyScan = uploader::submit("", photo, "");
+    } else {
+      // The uploader frees both. Without a photo of the front, the other one takes its place.
+      photoOnlyScan = photo.jpeg ? uploader::submit("", photo, "", barcodeSide) : uploader::submit("", barcodeSide, "");
+      barcodeSide = {};
     }
     stopTurning();
   } else if (step == PhotoCountdown::Step::GaveUp) {
