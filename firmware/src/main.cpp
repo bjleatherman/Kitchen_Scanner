@@ -38,6 +38,28 @@ static void showProgress(const ScanGate &gate, uint64_t now, bool tick) {
 }
 #endif
 
+#ifdef CAMERA_READER
+// Prints how long the first read of an item took, from when the distance sensor saw it come close.
+class ReadTimer {
+ public:
+  void update(bool present) {
+    if (present && !present_) since_ = millis(), pictures_ = camera_reader::status().taken, waiting_ = true;
+    present_ = present;
+  }
+  void report() {
+    if (!present_ || !waiting_) return;
+    waiting_ = false;
+    const camera_reader::Status s = camera_reader::status();
+    Serial.printf("         took %.1f s from coming close, %lu pictures (%lu ms to unpack one, %lu ms to search it)\n",
+                  (millis() - since_) / 1000.0, s.taken - pictures_, s.unpackMs, s.searchMs);
+  }
+
+ private:
+  bool present_ = false, waiting_ = false;
+  uint32_t since_ = 0, pictures_ = 0;
+};
+#endif
+
 #if defined(BENCH_SCANNER_ONLY) && defined(CAMERA_READER)
 
 // Prints every read and shows the camera's view on a phone. Never joins your Wi-Fi.
@@ -82,12 +104,17 @@ void loop() {
   firmware_version::answerMonitor();
   static uint32_t lastReport = 0, lastPictures = 0;
   static std::string lastRead;
+  static ReadTimer timer;
+  timer.update(gate.itemPresent());
   camera_reader::Read read;
   if (working && camera_reader::next(read)) {
     lastRead = read.gtin;
     gate.onCode(millis(), lastRead);
     feedback::show(feedback::Event::CodeRead);
-    Serial.printf("%8lu ms  READ %s (%s)\n", millis(), read.gtin, read.sure ? "square code" : "striped code");
+    Serial.printf("%8lu ms  READ %s (%s)\n", millis(), read.gtin, read.sure ? "sure" : "needs a second look");
+    // The real builds take an unsure read only once a second picture agrees.
+    static CameraReads reads;
+    if (reads.trust(millis(), lastRead, read.sure)) timer.report();
   }
   static int mm = ScanGate::NOTHING;
   if (hasDistance && distance::read(mm)) gate.onDistance(millis(), mm);
@@ -99,8 +126,8 @@ void loop() {
   if (millis() - lastReport >= 2000) {
     const camera_reader::Status s = camera_reader::status();
     if (working) {
-      Serial.printf("looking: %.1f pictures/s, %lu ms each (%lu unpacking, %lu on UPCs, %lu on blurry ones), sharpness %lu, focus %s, camera %x\n",
-                    (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.lastMs, s.unpackMs, s.stripesMs, s.blurMs, s.sharpness, focus::state(),
+      Serial.printf("looking: %.1f pictures/s, %lu ms to unpack one, %lu ms to search it, sharpness %lu, focus %s, camera %x\n",
+                    (s.pictures - lastPictures) * 1000.0 / (millis() - lastReport), s.unpackMs, s.searchMs, s.sharpness, focus::state(),
                     esp_camera_sensor_get()->id.PID);
     } else {
       // Repeated, because the monitor loses its connection when the board restarts.
@@ -296,8 +323,11 @@ void loop() {
     gate.onDistance(nowMs(), mm);
     if (hasDistance) turning.onDistance(nowMs(), mm);
   }
+  static ReadTimer timer;
+  if (hasDistance) timer.update(gate.itemPresent());
   if (trusted) {
     Serial.printf("Read %s\n", read.gtin);
+    timer.report();
     onCode(read.gtin);
   }
 #else
