@@ -26,9 +26,9 @@
   "ai": { "binding": "AI" },
   "observability": { "enabled": true },
   "vars": {
-    // Which AI reads product photos, tried in this order. The names are in src/photo-reader/models.ts.
-    // The Claude ones are skipped unless the ANTHROPIC_API_KEY secret is set.
-    "PHOTO_READERS": "gemma-4,claude-haiku",
+    // Which AI reads product photos, in order, for households that haven't chosen in Settings.
+    // The names are in src/photo-reader/models.ts. Claude is skipped for those without a key.
+    "PHOTO_READERS": "gemma-4,claude-haiku,qwen-3.8",
     // The site's own address. The Google and Kroger redirect addresses are built from it.
     "SITE_URL": "https://grocery-scanner.app",
     // From your Google Cloud OAuth client. The ID is public; the secret is not.
@@ -54,7 +54,7 @@
       ],
       "ai": { "binding": "AI" },
       "vars": {
-        "PHOTO_READERS": "gemma-4,claude-haiku",
+        "PHOTO_READERS": "gemma-4,claude-haiku,qwen-3.8",
         "SITE_URL": "https://test.grocery-scanner.app",
         "GOOGLE_CLIENT_ID": "369594404022-v831tnhonv5uuqrt69vh44sf2jmm81qv.apps.googleusercontent.com",
         // Only people in the ALLOWED_EMAILS secret can sign in.

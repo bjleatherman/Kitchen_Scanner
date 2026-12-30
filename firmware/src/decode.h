@@ -33,4 +33,7 @@ Read stripesInBlur(const uint8_t *gray, int width, int height, bool sideways, bo
 // GS1 QR codes and GS1 DataMatrix, the 2D codes that are replacing UPC. Other QR codes are skipped.
 Read squares(const uint8_t *gray, int width, int height, int rowBytes);
 
+// The site's setup QR code (lib/core/src/setup_code.h), or an empty string.
+std::string setupCode(const uint8_t *gray, int width, int height, int rowBytes);
+
 }  // namespace decode

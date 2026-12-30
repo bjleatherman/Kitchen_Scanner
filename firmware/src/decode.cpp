@@ -8,6 +8,7 @@
 
 #include "barcode.h"
 #include "blurry.h"
+#include "setup_code.h"
 
 namespace decode {
 namespace {
@@ -129,6 +130,15 @@ Read squares(const uint8_t *gray, int width, int height, int rowBytes) {
                                   .setTryRotate(true)  // only DataMatrix needs this
                                   .setMaxNumberOfSymbols(4);
   return firstProduct({gray, width, height, ZXing::ImageFormat::Lum, rowBytes}, options, true);
+}
+
+std::string setupCode(const uint8_t *gray, int width, int height, int rowBytes) {
+  static const auto options = common().setFormats(BarcodeFormat::QRCode).setTryHarder(true).setTryRotate(false);
+  SetupCode parsed;
+  for (const auto &found : ZXing::ReadBarcodes({gray, width, height, ZXing::ImageFormat::Lum, rowBytes}, options)) {
+    if (const std::string text = found.text(); parseSetupCode(text, parsed)) return text;
+  }
+  return "";
 }
 
 }  // namespace decode

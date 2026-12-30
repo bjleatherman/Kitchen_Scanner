@@ -5,6 +5,16 @@
   // Show that a tap was heard, and ignore a second one. Kroger can take a few seconds.
   addEventListener("submit", (e) => {
     const button = e.submitter;
+    if (e.target.method === "get") {
+      // Searching is safe to repeat, so it is never blocked. The same search again leads to the
+      // address the page is already at, and with a # in it the browser would only scroll.
+      const to = new URL(e.target.action);
+      to.search = new URLSearchParams(new FormData(e.target));
+      button?.classList.add("busy");
+      if (to.href !== location.href) return;
+      e.preventDefault();
+      return location.reload();
+    }
     if (e.target.dataset.sent) return e.preventDefault();
     e.target.dataset.sent = "1";
     button?.classList.add("busy");
@@ -91,9 +101,11 @@
 
   // The AI's answer fills in a form, so wait if someone is already typing.
   if ($("[data-reading]")) {
+    const id = $("[data-reading]").dataset.reading;
     let ready = false;
-    watch((_, changed) => {
-      ready ||= changed;
+    watch(({ readings }, changed) => {
+      // It may also have finished just before the first look.
+      ready ||= changed || (readings?.includes(id) && !readings.includes(`${id}waiting`));
       if (ready && !$("main :focus")) location.reload();
     });
   }

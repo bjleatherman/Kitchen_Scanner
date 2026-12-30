@@ -1,3 +1,4 @@
+import { sha256 } from "./crypto";
 import type { Env } from "./env";
 
 // Used only by the test site. Answers like Kroger's servers would, and writes "cart adds" to a
@@ -152,14 +153,16 @@ async function answer(env: Env, url: URL, init: RequestInit, realSearch: boolean
 }
 
 /** The same settings, but with the pretend Kroger in place of the real one. */
-export function withPretendKroger(env: Env): Env {
+export async function withPretendKroger(env: Env): Promise<Env> {
   const realSearch = Boolean(env.KROGER_CLIENT_ID && env.KROGER_CLIENT_SECRET);
   return {
     ...env,
     KROGER_CLIENT_ID: env.KROGER_CLIENT_ID || "pretend",
     KROGER_CLIENT_SECRET: env.KROGER_CLIENT_SECRET || "pretend",
-    // It only ever encrypts pretend tokens here, so it doesn't have to be secret.
+    // It only encrypts pretend Kroger tokens here, so it doesn't have to be secret.
     TOKEN_KEY: env.TOKEN_KEY || "0".repeat(64),
+    // AI keys are real ones, so they need a real secret. This site always has Google's.
+    AI_TOKEN_KEY: env.TOKEN_KEY || (await sha256(`ai keys ${env.GOOGLE_CLIENT_SECRET ?? ""}`)),
     KROGER: { fetch: (url, init) => answer(env, new URL(url), init, realSearch) },
   };
 }

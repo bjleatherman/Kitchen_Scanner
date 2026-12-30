@@ -1,6 +1,6 @@
 import type { Child, FC } from "hono/jsx";
 import type { KrogerProduct, KrogerStore, StoreStock } from "./kroger";
-import { fullName, sawProduct, type Reading } from "./photo-reader";
+import { fullName, isReady, MODELS, sawProduct, type Ai, type Reading } from "./photo-reader";
 import type { Scan, ScanStatus } from "./scans";
 import type { Scanner } from "./scanners";
 import { availability, type HouseholdStore, type StockMap } from "./stock";
@@ -37,7 +37,9 @@ export type ScanRow = Scan & {
   image_url: string | null;
   /** The scan that holds the photo, which can be an earlier one of the same barcode. */
   photo_id: string | null;
-  reading_state: "waiting" | "done" | "failed" | null;
+  /** "stuck" means that the last try failed, and there will be another. */
+  reading_state: "waiting" | "stuck" | "done" | "failed" | null;
+  reading_problem: string | null;
   reading: string | null;
 };
 
@@ -331,8 +333,14 @@ export const Identify: FC<{ scan: ScanRow; waiting: number; canRead: boolean; pi
             {scan.detail && scan.gtin && <small>{scan.detail}</small>}
             {waiting > 1 && <p>Scanned {waiting} times. Picking a product adds {waiting}.</p>}
           </div>
-          {reading && <p class="waiting" data-reading><span class="spinner" />Reading the photo. This takes a few seconds.</p>}
-          {!reading && !seen && scan.reading_state && <p>The photo couldn't be read, so type in what you see.</p>}
+          {reading && <p class="waiting" data-reading={scan.photo_id}><span class="spinner" />Reading the photo. This takes a few seconds.</p>}
+          {!reading && !seen && scan.reading_state && (
+            <div>
+              <p>{scan.reading_state === "done" ? "The AI saw no product in the photo" : "The photo couldn't be read"}, so type in what you see.</p>
+              {scan.reading_problem && <small>{scan.reading_problem}</small>}
+              {scan.reading_state === "stuck" && <small>It will be tried again by itself in about 5 minutes.</small>}
+            </div>
+          )}
           {!reading && scan.photo_id && canRead && (
             <Button action={`/scans/${scan.photo_id}/read`} label={scan.reading_state ? "Read the photo again" : "Read the photo"} kind="plain" />
           )}
@@ -531,10 +539,11 @@ export const Settings: FC<{
   scanners: Scanner[];
   kroger: KrogerState;
   store: HouseholdStore | null;
+  ai: Ai;
   members: { id: string; email: string; name: string | null }[];
   me: string;
   clock: Clock;
-}> = ({ scanners, kroger, store, members, me, clock }) => (
+}> = ({ scanners, kroger, store, ai, members, me, clock }) => (
   <div class="columns">
     <section>
       <h2>Kroger</h2>
@@ -603,6 +612,23 @@ export const Settings: FC<{
       <Button action="/scanners/new" label="Add a scanner" icon="plus" kind={scanners.length > 0 ? "quiet" : undefined} />
     </section>
     <section>
+      <h2>Photo reading</h2>
+      <ul class="rows">
+        <li>
+          <a class="item" href="/settings/photos">
+            <span class="thumb"><Icon name="camera" /></span>
+            <span class="grow">
+              <strong>{ai.readers.length ? ai.readers.map((n) => MODELS[n]!.label).join(", then ") : "Off"}</strong>
+              {ai.saved.Claude?.problem
+                ? <span class="status bad"><Icon name="cross" />{ai.saved.Claude.problem}</span>
+                : <small>Choose the AI that names unknown items, and add a key.</small>}
+            </span>
+            <Icon name="next" />
+          </a>
+        </li>
+      </ul>
+    </section>
+    <section>
       <h2>Household</h2>
       <ul class="rows">
         {members.map((m) => (
@@ -632,6 +658,90 @@ export const Settings: FC<{
     </section>
   </div>
 );
+
+const KeyForm: FC<{ label: string }> = ({ label }) => (
+  <form method="post" action="/settings/photos/claude" class="stack">
+    <label>
+      {label}
+      <input type="password" name="key" placeholder="sk-ant-..." autocomplete="off" autocapitalize="off" spellcheck={false} maxlength={400} required />
+      <small>It's checked with Anthropic, then stored encrypted. It's never shown again.</small>
+    </label>
+    <button>Save key</button>
+  </form>
+);
+
+export const PhotoReading: FC<{ ai: Ai }> = ({ ai }) => {
+  const [first, backup] = ai.readers;
+  const key = ai.saved.Claude;
+  const models = Object.entries(MODELS).map(([name, m]) => ({ name, ...m, ready: isReady(ai, m) }));
+  return (
+    <div class="columns">
+      <section>
+        <h2>Which AI reads photos</h2>
+        <form method="post" action="/settings/photos" class="card stack">
+          <fieldset>
+            <legend>First choice</legend>
+            {models.map((m) => (
+              <label class="choice">
+                <input type="radio" name="first" value={m.name} checked={m.name === first} disabled={!m.ready} required />
+                <span class="grow">
+                  {m.label}
+                  <small>
+                    {m.company === "Cloudflare" ? "Free, up to a daily limit" : `About ${m.thousand} for 1,000 photos`}
+                    {!m.ready && (m.company === "Cloudflare" ? " · Not available on this site" : ` · Needs a ${m.company} key`)}
+                  </small>
+                </span>
+              </label>
+            ))}
+            <label class="choice">
+              <input type="radio" name="first" value="off" checked={!first} />
+              <span class="grow">Off<small>You type in what unknown items are.</small></span>
+            </label>
+          </fieldset>
+          <label>
+            Backup
+            <select name="backup">
+              <option value="">None</option>
+              {models.filter((m) => m.ready).map((m) => <option value={m.name} selected={m.name === backup}>{m.label}</option>)}
+            </select>
+            <small>Used when the first one fails or sees no product.</small>
+          </label>
+          <button>Save</button>
+        </form>
+      </section>
+      <section id="claude">
+        <h2>Claude key</h2>
+        <div class="card">
+          {key ? (
+            <>
+              {key.problem
+                ? <span class="status bad"><Icon name="cross" />{key.problem}</span>
+                : <span class="status good"><Icon name="check" />Added</span>}
+              <p>Your key ends in {key.ending}.</p>
+              <details class="confirm">
+                <summary>Replace key</summary>
+                <div><KeyForm label="New API key" /></div>
+              </details>
+              <Confirm label="Remove key" question="Claude will stop reading your photos. The key itself stays valid until you delete it at Anthropic." action="/settings/photos/claude/remove" yes="Remove key" />
+            </>
+          ) : (
+            <>
+              <p>
+                To use a Claude model, make an API key at{" "}
+                <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noreferrer">platform.claude.com</a> and paste it here.
+              </p>
+              <KeyForm label="API key" />
+            </>
+          )}
+        </div>
+        <p class="hint">
+          Anthropic bills you for what it reads, apart from any Claude subscription, and the account needs credits
+          first. The key is used only for your household's photos.
+        </p>
+      </section>
+    </div>
+  );
+};
 
 export const StorePage: FC<{
   store: HouseholdStore | null; zip: string; results: KrogerStore[]; error?: string;
@@ -744,17 +854,40 @@ export const scannerLead = (s: Scanner) => (
 
 export const PairingCode: FC<{ code: string; minutes: number; scanners: number }> = ({ code, minutes, scanners }) => (
   <div class="narrow">
-    <div class="card ticket">
-      <p class="code">{code}</p>
-      <small>Works once, within {minutes} minutes</small>
+    <form id="wifi" class="card stack" data-code={code} autocomplete="off" hidden>
+      <p>Plug in the scanner. A new one blinks blue. If yours doesn't, hold its BOOT button for 3 seconds.</p>
+      <label>Your Wi-Fi network<input name="ssid" maxlength={32} required autocapitalize="none" autocorrect="off" spellcheck={false} /></label>
+      <label>
+        Wi-Fi password
+        <input name="password" maxlength={63} autocapitalize="none" autocorrect="off" spellcheck={false} />
+        <small>It stays on this phone, and goes to the scanner in a QR code. This website never gets it.</small>
+      </label>
+      <button>Show QR code</button>
+    </form>
+    <div id="show-scanner" class="card ticket" hidden>
+      <canvas id="qr" role="img" aria-label="QR code for the scanner" />
+      <strong>Hold this up to the scanner's camera</strong>
+      <small>About 8 inches (20 cm) away. It beeps when it has read the code.</small>
+      <small>Amber lights and two low beeps mean it couldn't connect. Check the Wi-Fi name and password, then show it the new code.</small>
+      <button type="button" id="edit-wifi" class="button quiet">Change Wi-Fi details</button>
     </div>
-    <ol class="steps">
-      <li><span class="mark">1</span><div class="grow"><strong>Plug in the scanner</strong><small>A new one blinks blue. If yours doesn't, hold its BOOT button for 3 seconds.</small></div></li>
-      <li><span class="mark">2</span><div class="grow"><strong>Join its Wi-Fi on your phone</strong><small>The network is called Kitchen Scanner. A setup page opens. If it doesn't, go to http://192.168.4.1</small></div></li>
-      <li><span class="mark">3</span><div class="grow"><strong>Choose your home Wi-Fi</strong><small>Enter its password and the code above.</small></div></li>
-    </ol>
     <p class="waiting" data-paired={String(scanners)} hidden><span class="spinner" />Waiting for your scanner. This page moves on by itself.</p>
+    <details id="by-hand" open>
+      <summary>Type a code instead</summary>
+      <div class="narrow">
+        <div class="card ticket">
+          <p class="code">{code}</p>
+          <small>Works once, within {minutes} minutes</small>
+        </div>
+        <ol class="steps">
+          <li><span class="mark">1</span><div class="grow"><strong>Plug in the scanner</strong><small>A new one blinks blue. If yours doesn't, hold its BOOT button for 3 seconds.</small></div></li>
+          <li><span class="mark">2</span><div class="grow"><strong>Join its Wi-Fi on your phone</strong><small>The network is called Kitchen Scanner. A setup page opens. If it doesn't, go to http://192.168.4.1</small></div></li>
+          <li><span class="mark">3</span><div class="grow"><strong>Choose your home Wi-Fi</strong><small>Enter its password and the code above.</small></div></li>
+        </ol>
+      </div>
+    </details>
     <a class="button quiet" href="/settings">Done</a>
+    <script type="module" src="/pair.js" />
   </div>
 );
 

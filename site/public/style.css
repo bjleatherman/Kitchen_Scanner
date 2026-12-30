@@ -282,6 +282,9 @@ dt { color: var(--muted); } dd { margin: 0; text-align: end; font-weight: 600; o
 .compare { list-style: none; margin: 0; padding: 0; display: grid; gap: .8rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); }
 .compare dl { display: grid; grid-template-columns: auto 1fr; gap: .35rem 1rem; margin: 0; }
 .compare dd { margin: 0; text-align: start; }
+#qr { width: min(100%, 22rem); height: auto; border-radius: 8px; }
+#by-hand > summary { padding-block: .7rem; color: var(--muted); cursor: pointer; }
+#by-hand > .narrow { margin-top: .5rem; }
 .waiting { display: flex; align-items: center; gap: .7rem; color: var(--muted); }
 .spinner { flex: none; border-color: var(--muted); border-right-color: transparent; }
 
