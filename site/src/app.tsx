@@ -22,14 +22,15 @@ import {
 import {
   chooseReaders, cleanReading, fullName, loadAi, queueReading, readPhoto, READING_STATE, removeKey, saveClaudeKey, searchWords, sawProduct, type Reading,
 } from "./photo-reader";
+import { isJpeg, MAX_PHOTO, pictureOfItem, readPicture, removePicture, savePicture } from "./pictures";
 import { createPairingCode, listScanners, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
 import {
   checkStock, getStore, knownStock, searchAtStore, setFulfillment, setStore, warmStock, type HouseholdStore,
 } from "./stock";
 import { Page, type Flash, type PageOptions } from "./ui";
 import {
-  DeleteAccount, EditItem, EditScanner, headline, Identify, InviteLink, Items, Join, List, PairingCode, PhotoReading, scannerLead, Scans,
-  Settings, SignIn, StorePage, Summary, type Clock, type HomeData, type ItemRow, type ListRow, type ScanRow,
+  DeleteAccount, detailsOf, EditItem, EditScanner, headline, Identify, InviteLink, Items, Join, List, PairingCode, PhotoReading, scannerLead, Scans,
+  Settings, SignIn, StorePage, Summary, type Clock, type HomeData, type ItemRow, type ReadNumber, type ListRow, type ScanRow,
 } from "./views";
 
 /** The whole site. index.ts puts it live, and test-site.tsx adds the simulate page to it. */
@@ -142,7 +143,9 @@ const SHARED_PHOTO = `WHERE p.household_id = s.household_id
       (SELECT o.id FROM scans o WHERE o.household_id = s.household_id AND o.gtin = s.gtin AND o.status = 'needs_you')))
     ORDER BY p.scan_id = s.id DESC LIMIT 1`;
 const SCAN_ROWS = `
-  SELECT s.*, COALESCE(i.name, c.name) AS item_name, i.details, c.image_url,
+  SELECT s.*, COALESCE(i.name, c.name) AS item_name, i.details, c.kroger_id, c.source,
+    c.brand AS database_brand, c.name AS database_name, c.size AS database_size,
+    k.size AS kroger_size, k.image_url AS kroger_picture, ${pictureOfItem("s")} AS image_url,
     (SELECT p.scan_id FROM scan_photos p ${SHARED_PHOTO}) AS photo_id,
     EXISTS (SELECT 1 FROM barcode_photos b WHERE b.household_id = s.household_id AND b.scan_id = s.id) AS barcode_photo,
     (SELECT p.problem FROM photo_readings p ${SHARED_PHOTO}) AS reading_problem,
@@ -151,6 +154,7 @@ const SCAN_ROWS = `
   FROM scans s
   LEFT JOIN items i ON i.household_id = s.household_id AND i.gtin = s.gtin
   LEFT JOIN catalog c ON c.gtin = s.gtin
+  LEFT JOIN kroger_products k ON k.product_id = COALESCE(s.product_id, c.kroger_id)
   WHERE s.household_id = ?`;
 const ATTENTION = "('needs_you', 'failed', 'check_cart')";
 
@@ -229,8 +233,8 @@ app.get("/scans/:id", async (c) => {
     digits,
     gtin,
     product: gtin
-      ? await c.env.DB.prepare("SELECT name, size FROM catalog WHERE gtin = ? AND name IS NOT NULL")
-          .bind(gtin).first<{ name: string; size: string | null }>()
+      ? await c.env.DB.prepare("SELECT name, size, image_url FROM catalog WHERE gtin = ? AND name IS NOT NULL")
+          .bind(gtin).first<NonNullable<ReadNumber["product"]>>()
       : null,
   };
   return page(
@@ -301,10 +305,6 @@ const scanAction = (path: string, act: (c: Ctx, scan: Scan) => Promise<Flash | v
 scanAction("pick", async (c, scan) => {
   const product = await pickedProduct(c);
   if (product) await pickProduct(c.env, scan, product);
-});
-scanAction("list", async (c, scan) => {
-  const name = await text(c, "name");
-  if (name) await putOnList(c.env, scan, name);
 });
 /** What the photo says, as a person corrected it. */
 app.post("/scans/:id/details", async (c) => {
@@ -386,17 +386,25 @@ scanAction("undismiss", async (c, scan) => {
 
 // ---- Shopping list ----
 
+/** Adds the name, picture and details to scans that were grouped into the lines of a list. */
+const listRows = (scans: string, name: string, order: string) => `
+  SELECT s.id, s.product_id, s.gtin, s.count, ${name} AS name, i.details, c.kroger_id,
+    c.size AS database_size, k.size AS kroger_size, ${pictureOfItem("s")} AS image_url
+  FROM (${scans}) s
+  LEFT JOIN items i ON i.household_id = s.household_id AND i.gtin = s.gtin
+  LEFT JOIN catalog c ON c.gtin = s.gtin
+  LEFT JOIN kroger_products k ON k.product_id = COALESCE(s.product_id, c.kroger_id)
+  ORDER BY ${order}`;
+
 app.get("/list", async (c) => {
   const sent = await c.env.DB.prepare(
-    `SELECT MIN(s.id) AS id, s.product_id, MAX(s.gtin) AS gtin, MAX(s.product_name) AS name, MAX(c.image_url) AS image_url, COUNT(*) AS count
-     FROM scans s LEFT JOIN catalog c ON c.gtin = s.gtin
-     WHERE s.household_id = ? AND s.status = 'added' AND s.bought_at IS NULL GROUP BY s.product_id ORDER BY name`,
+    listRows(`SELECT household_id, MIN(id) AS id, product_id, MAX(gtin) AS gtin, MAX(product_name) AS product_name, COUNT(*) AS count
+      FROM scans WHERE household_id = ? AND status = 'added' AND bought_at IS NULL GROUP BY product_id`, "s.product_name", "name"),
   ).bind(household(c)).all<ListRow>();
   const elsewhere = await c.env.DB.prepare(
-    `SELECT MIN(s.id) AS id, NULL AS product_id, s.gtin, COALESCE(i.name, s.product_name, s.gtin) AS name, NULL AS image_url, COUNT(*) AS count
-     FROM scans s LEFT JOIN items i ON i.household_id = s.household_id AND i.gtin = s.gtin
-     WHERE s.household_id = ? AND s.status = 'listed' AND s.bought_at IS NULL
-     GROUP BY COALESCE(s.gtin, s.id) ORDER BY MIN(s.scanned_at)`,
+    listRows(`SELECT household_id, MIN(id) AS id, NULL AS product_id, gtin, MAX(product_name) AS product_name, COUNT(*) AS count, MIN(scanned_at) AS first
+      FROM scans WHERE household_id = ? AND status = 'listed' AND bought_at IS NULL GROUP BY COALESCE(gtin, id)`,
+      "COALESCE(i.name, s.product_name, c.name, s.gtin)", "s.first"),
   ).bind(household(c)).all<ListRow>();
   const store = await getStore(c.env, household(c));
   const stock = store ? await checkStock(c.env, store, sent.results.flatMap((r) => r.product_id ?? [])) : new Map();
@@ -445,13 +453,16 @@ app.post("/list/:id/bought", async (c) => {
 // ---- Saved items ----
 
 const ITEM_ROWS = `
-  SELECT i.gtin, COALESCE(i.name, c.name) AS name, CASE WHEN i.name IS NULL THEN c.source END AS source, i.buy_mode, c.image_url,
+  SELECT i.gtin, COALESCE(i.name, c.name) AS name, c.source, i.name IS NULL AS database_named, i.buy_mode, i.details,
+    c.kroger_id, c.brand AS database_brand, c.size AS database_size, k.size AS kroger_size, k.image_url AS kroger_picture,
+    ${pictureOfItem("i")} AS image_url,
     CASE WHEN p.product_id IS NOT NULL THEN p.name WHEN c.kroger_id IS NOT NULL THEN c.name END AS product_name,
     CASE WHEN p.product_id IS NOT NULL THEN p.size WHEN c.kroger_id IS NOT NULL THEN c.size END AS product_size,
     COALESCE(p.product_id, c.kroger_id) AS product_id
   FROM items i
   LEFT JOIN catalog c ON c.gtin = i.gtin
   LEFT JOIN store_products p ON p.household_id = i.household_id AND p.gtin = i.gtin AND p.store = 'kroger'
+  LEFT JOIN kroger_products k ON k.product_id = COALESCE(CASE WHEN i.buy_mode = 'kroger' THEN p.product_id END, c.kroger_id)
   WHERE i.household_id = ?`;
 
 app.get("/items", async (c) => {
@@ -479,15 +490,59 @@ app.get("/items/:gtin", async (c) => {
   );
 });
 
+/** The item's details with what was typed in, or null if that is what the page already said. */
+function changedDetails(item: ItemRow, name: string, form: Record<string, unknown>): Reading | null {
+  const before = detailsOf(item);
+  const typed = cleanReading({ ...before, product: before.product || name || item.name, ...pick(form, ["variety", "size", "pack_count"]) });
+  const same = (["variety", "size", "pack_count"] as const).every((k) => typed[k] === before[k]);
+  return same ? null : typed;
+}
+
+const pick = (form: Record<string, unknown>, keys: string[]) =>
+  Object.fromEntries(keys.filter((k) => typeof form[k] === "string").map((k) => [k, form[k]]));
+
+app.get("/items/:gtin/photo", async (c) => {
+  const row = await readPicture(c.env, household(c), c.req.param("gtin"));
+  if (!row) return c.notFound();
+  return c.body(new Uint8Array(row.jpeg), 200, { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400" });
+});
+
+app.post("/items/:gtin/photo", async (c) => {
+  const gtin = c.req.param("gtin");
+  const exists = await c.env.DB.prepare("SELECT 1 FROM items WHERE household_id = ? AND gtin = ?")
+    .bind(household(c), gtin).first();
+  if (!exists) return c.notFound();
+  // The rest of the form is small.
+  const tooBig = Number(c.req.header("Content-Length") ?? 0) > MAX_PHOTO + 10_000;
+  const form = tooBig ? {} : await c.req.parseBody();
+  const jpeg = form.photo instanceof File ? new Uint8Array(await form.photo.arrayBuffer()) : null;
+  if (jpeg && isJpeg(jpeg)) {
+    await savePicture(c.env, household(c), gtin, jpeg);
+    flash(c, { text: "Picture saved." });
+  } else {
+    flash(c, { text: "That picture can't be used. Choose a JPEG smaller than 1 MB.", bad: true });
+  }
+  const scan = typeof form.scan === "string" && /^[0-9a-f]{32}$/.test(form.scan) ? form.scan : null;
+  return c.redirect(scan ? `/scans/${scan}` : `/items/${gtin}`, 303);
+});
+
+app.post("/items/:gtin/photo/remove", async (c) => {
+  await removePicture(c.env, household(c), c.req.param("gtin"));
+  flash(c, { text: "Picture removed." });
+  return c.redirect(`/items/${c.req.param("gtin")}`, 303);
+});
+
 app.post("/items/:gtin", async (c) => {
   const gtin = c.req.param("gtin");
+  const item = await c.env.DB.prepare(`${ITEM_ROWS} AND i.gtin = ?`).bind(household(c), gtin).first<ItemRow>();
+  if (!item) return c.notFound();
   const name = await text(c, "name");
+  const details = changedDetails(item, name, await c.req.parseBody());
   const mode = (await text(c, "buy_mode")) === "list" ? "list" : "kroger";
-  const saved = await c.env.DB.prepare(
-    `UPDATE items SET name = COALESCE(NULLIF(?, ''), name), buy_mode = ?, updated_at = ?
+  await c.env.DB.prepare(
+    `UPDATE items SET name = COALESCE(NULLIF(?, ''), name), buy_mode = ?, details = COALESCE(?, details), updated_at = ?
      WHERE household_id = ? AND gtin = ?`,
-  ).bind(name, mode, Date.now(), household(c), gtin).run();
-  if (!saved.meta.changes) return c.notFound();
+  ).bind(name, mode, details && JSON.stringify(details), Date.now(), household(c), gtin).run();
   flash(c, { text: "Saved." });
   return c.redirect(`/items/${gtin}`, 303);
 });

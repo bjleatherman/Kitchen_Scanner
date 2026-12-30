@@ -78,6 +78,7 @@ export async function startOver(env: Env, household: string): Promise<void> {
     ),
     // Shared by all test households, and only a cache.
     d.prepare("DELETE FROM catalog"),
+    d.prepare("DELETE FROM kroger_products"),
     d.prepare("DELETE FROM stock"),
     d.prepare("DELETE FROM pretend_kroger"),
   ]);

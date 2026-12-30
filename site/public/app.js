@@ -119,7 +119,7 @@
       button.disabled = true;
       try {
         const picture = await createImageBitmap(file, { imageOrientation: "from-image" });
-        const scale = Math.min(1, 1600 / Math.max(picture.width, picture.height));
+        const scale = Math.min(1, (Number(input.dataset.shrink) || 1600) / Math.max(picture.width, picture.height));
         const canvas = document.createElement("canvas");
         canvas.width = picture.width * scale;
         canvas.height = picture.height * scale;
@@ -132,7 +132,26 @@
         // Sent as it is. The site says so if it can't use it.
       }
       button.disabled = false;
+      if ("send" in input.dataset) input.form.requestSubmit(button);
     });
+  }
+
+  // Shops move their pictures. Where one is gone, show the item's first letter, or nothing if it was large.
+  const gone = (img) => {
+    const link = img.closest?.("a.zoom");
+    if (!link) return;
+    if (!img.matches(".thumb")) return link.remove();
+    const name = link.dataset.name ?? "";
+    const tile = document.createElement("span");
+    tile.className = "thumb";
+    if (name) tile.classList.add(`hue${[...name].reduce((n, ch) => n + ch.charCodeAt(0), 0) % 5}`);
+    tile.textContent = name.charAt(0).toUpperCase() || "?";
+    tile.setAttribute("aria-hidden", "true");
+    link.replaceWith(tile);
+  };
+  document.addEventListener("error", (e) => e.target.matches?.("img") && gone(e.target), true);
+  for (const img of document.querySelectorAll("a.zoom img")) {
+    if (img.complete && !img.naturalWidth) img.decode().catch(() => gone(img));
   }
 
   if (location.pathname === "/" && $("nav")) {

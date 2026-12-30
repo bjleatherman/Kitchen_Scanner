@@ -25,6 +25,9 @@ let cartAdds: { upc: string; quantity: number; token: string; modality: string }
 /** What the store has. Undefined means Kroger says nothing about stock, and null that the store doesn't sell it. */
 let milkAtStore: object | null | undefined;
 let productCalls: number;
+let milkPicture: string | undefined;
+let foodFacts: object | null;
+let upcItems: object[];
 let kroger: "up" | "down";
 let refresh: () => Response;
 let idToken: string;
@@ -43,6 +46,9 @@ beforeEach(() => {
   knows = new Set([MILK_KROGER]);
   cartAdds = [];
   productCalls = 0;
+  milkPicture = undefined;
+  foodFacts = { product_name: "Fancy Beans" };
+  upcItems = [];
   milkAtStore = undefined;
   cartReply = () => new Response(null, { status: 204 });
   kroger = "up";
@@ -61,7 +67,8 @@ beforeEach(() => {
         const atStore = url.searchParams.has("filter.locationId");
         if (atStore && milkAtStore === null) return json({ data: [] });
         const item = { size: "1 gal", ...(atStore && milkAtStore) };
-        const product = { productId: MILK_KROGER, upc: MILK_KROGER, description: "Milk", items: [item] };
+        const product = { productId: MILK_KROGER, upc: MILK_KROGER, description: "Milk", items: [item],
+          images: milkPicture ? [{ perspective: "front", sizes: [{ size: "medium", url: milkPicture }] }] : [] };
         return json({ data: !id || id.split(",").some((i) => knows.has(i)) ? [product] : [] });
       }
       if (url.pathname.endsWith("/locations")) {
@@ -79,7 +86,11 @@ beforeEach(() => {
     }
     if (url.host === "oauth2.googleapis.com") return json({ id_token: idToken });
     if (url.host === "www.googleapis.com") return json({ keys: [googleJwk] });
-    if (url.host === "world.openfoodfacts.org") return json({ product: { product_name: "Fancy Beans" } });
+    if (url.host === "world.openfoodfacts.org") return foodFacts ? json({ product: foodFacts }) : new Response("", { status: 404 });
+    if (url.host === "api.upcitemdb.com") return json({ items: upcItems });
+    if (url.host === "shop.example") {
+      return url.pathname === "/works.jpg" ? new Response("x", { headers: { "Content-Type": "image/jpeg" } }) : new Response("", { status: 404 });
+    }
     throw new Error(`unexpected request to ${url}`);
   });
 });
@@ -163,6 +174,13 @@ async function undo(p: Person, res: Response) {
   const cookie = res.headers.getSetCookie().find((c) => c.startsWith("flash="))!.split(";")[0]!.slice(6);
   const { undo } = JSON.parse(decodeURIComponent(cookie)) as { undo: { action: string; fields: Record<string, string> } };
   return p.post(undo.action, undo.fields);
+}
+
+function addPicture(p: Person, gtin: string, bytes = JPEG, extra: Record<string, string> = {}) {
+  const body = new FormData();
+  body.set("photo", new File([bytes], "photo.jpg", { type: "image/jpeg" }));
+  for (const [k, v] of Object.entries(extra)) body.set(k, v);
+  return call(`/items/${gtin}/photo`, { method: "POST", headers: { Origin: ORIGIN, Cookie: p.cookie }, body });
 }
 
 const JPEG = new Uint8Array([0xff, 0xd8, 1, 2, 3]);
@@ -272,7 +290,7 @@ describe("scans", () => {
   test("items bought elsewhere go on the list instead", async () => {
     knows.clear();
     const { id } = await board.scan(BEANS, { age_ms: 60_000 });
-    await ann.post(`/scans/${id}/list`, { name: "Market beans" });
+    await ann.post(`/scans/${id}/details`, { product: "Market beans", then: "list" });
     expect((await board.scan(BEANS)).body.result).toBe("added");
     expect(cartAdds).toHaveLength(0);
     const list = await ann.page("/list");
@@ -284,6 +302,112 @@ describe("scans", () => {
     expect(await ann.page("/list")).not.toContain("Market beans");
     await undo(ann, done);
     expect(await ann.page("/list")).toContain("× 2");
+  });
+});
+
+describe("pictures and details", () => {
+  const KROGER_PICTURE = "https://www.kroger.com/product/images/medium/front/0001111041700";
+  const OWN = `/items/${BEANS}/photo?v=`;
+  const catalogPicture = () => env.DB.prepare("SELECT image_url FROM catalog WHERE gtin = ?").bind(BEANS).first("image_url");
+
+  test("Kroger's picture and size are shown wherever the item is, and can't be replaced", async () => {
+    milkPicture = KROGER_PICTURE;
+    await board.scan(MILK);
+    await addPicture(ann, MILK_GTIN);
+    for (const path of ["/", "/list", "/items", `/items/${MILK_GTIN}`]) {
+      const html = await ann.page(path);
+      expect(html, path).toContain(`src="${KROGER_PICTURE}"`);
+      expect(html, path).toContain("1 gal");
+      expect(html, path).not.toContain("/photo?v=");
+    }
+    expect(await ann.page(`/items/${MILK_GTIN}`)).not.toContain("Use your own picture");
+  });
+
+  test("a product picked by hand is shown with its own picture", async () => {
+    await board.scan(BEANS);
+    milkPicture = KROGER_PICTURE;
+    await ann.page(`/items/${BEANS}?q=milk`);
+    await ann.post(`/items/${BEANS}/product`, { id: MILK_KROGER, name: "Milk", size: "1 gal" });
+    expect(await ann.page(`/items/${BEANS}`)).toContain(`src="${KROGER_PICTURE}"`);
+  });
+
+  test("products picked before pictures were kept get theirs from the 5-minute job, asked for once", async () => {
+    await board.scan(BEANS);
+    await ann.post(`/items/${BEANS}/product`, { id: MILK_KROGER, name: "Milk" });
+    milkPicture = KROGER_PICTURE;
+    await runScheduled(env);
+    expect(await ann.page("/items")).toContain(KROGER_PICTURE);
+    const calls = productCalls;
+    await runScheduled(env);
+    expect(productCalls).toBe(calls);
+  });
+
+  test("when Kroger misses, the first database picture that still works is used", async () => {
+    foodFacts = null;
+    upcItems = [{ title: "Bean dip", size: "9 oz", images: ["http://shop.example/gone.jpg", "http://shop.example/works.jpg"] }];
+    const { id } = await board.scan(BEANS);
+    expect(await catalogPicture()).toBe("https://shop.example/works.jpg");
+    const html = await ann.page(`/scans/${id}`);
+    expect(html).toContain('src="https://shop.example/works.jpg"');
+    expect(html).toContain("9 oz");
+    expect(html).toContain("Picture from UPCitemdb");
+  });
+
+  test("if one database has the name but no picture, the other is asked, and not asked forever", async () => {
+    upcItems = [{ title: "Beans", images: ["https://shop.example/gone.jpg"] }];
+    await board.scan(BEANS);
+    expect(await catalogPicture()).toBeNull();
+    upcItems = [{ title: "Beans", images: ["https://shop.example/works.jpg"] }];
+    await runScheduled(env);
+    expect(await catalogPicture()).toBeNull();
+    await env.DB.prepare("UPDATE catalog SET pictures_checked_at = NULL").run();
+    await runScheduled(env);
+    expect(await catalogPicture()).toBe("https://shop.example/works.jpg");
+  });
+
+  test("with no picture anywhere a person can add one, replace a database's, and remove it", async () => {
+    const { id } = await board.scan(BEANS);
+    expect(await ann.page(`/scans/${id}`)).toContain("Add your own picture");
+    const res = await addPicture(ann, BEANS, JPEG, { scan: id });
+    expect(res.headers.get("Location")).toBe(`/scans/${id}`);
+    const html = await ann.page(`/scans/${id}`);
+    const src = html.match(/src="(\/items\/[^"]+)"/)![1]!;
+    expect(src).toContain(OWN);
+    expect(new Uint8Array(await (await ann.get(src)).arrayBuffer())).toEqual(JPEG);
+
+    await env.DB.prepare("UPDATE catalog SET image_url = 'https://shop.example/works.jpg' WHERE gtin = ?").bind(BEANS).run();
+    expect(await ann.page(`/items/${BEANS}`)).toContain(`src="${OWN}`);
+    await ann.post(`/items/${BEANS}/photo/remove`);
+    expect(await ann.page(`/items/${BEANS}`)).toContain('src="https://shop.example/works.jpg"');
+  });
+
+  test("a file that isn't a small JPEG is refused", async () => {
+    await board.scan(BEANS);
+    await addPicture(ann, BEANS, new Uint8Array([1, 2, 3]));
+    await addPicture(ann, BEANS, Uint8Array.from({ length: 1_100_000 }, (_, i) => JPEG[i] ?? 0));
+    expect(await count("item_photos")).toBe(0);
+  });
+
+  test("the scanner's photo becomes the item's picture if there is no other", async () => {
+    foodFacts = null;
+    const { id } = await board.scan(BEANS);
+    await board.photo(id, JPEG);
+    await ann.post(`/scans/${id}/details`, { product: "Market beans", variety: "Smoky", then: "list" });
+    expect(await count("scan_photos")).toBe(0);
+    for (const path of ["/", "/list", "/items"]) expect(await ann.page(path), path).toContain(`src="${OWN}`);
+  });
+
+  test("flavor, size and pack can be filled in, and an unchanged form saves nothing", async () => {
+    foodFacts = { product_name: "Fancy Beans", brands: "Fancy", quantity: "15 oz" };
+    await board.scan(BEANS);
+    const details = () => env.DB.prepare("SELECT details FROM items WHERE gtin = ?").bind(BEANS).first<string>("details");
+    const form = { name: "Fancy Beans", buy_mode: "list", variety: "", size: "15 oz", pack_count: "" };
+    await ann.post(`/items/${BEANS}`, form);
+    expect(await details()).toBeNull();
+    await ann.post(`/items/${BEANS}`, { ...form, variety: "Low Sodium", pack_count: "4" });
+    expect(JSON.parse((await details())!)).toMatchObject({ brand: "Fancy", product: "Fancy Beans", variety: "Low Sodium", size: "15 oz", pack_count: "4" });
+    await board.scan(BEANS, { age_ms: 0 });
+    expect(await ann.page("/items")).toContain("Low Sodium · 15 oz · pack of 4");
   });
 });
 
@@ -337,7 +461,7 @@ test("larger copies are only asked for where they are known to exist", () => {
 test("identifying one unknown item goes on to the next, then home", async () => {
   const first = await board.scan(null);
   const second = await board.scan(null, { age_ms: 5000 });
-  const res = await ann.post(`/scans/${first.id}/list`, { name: "Sponges", flow: "next" });
+  const res = await ann.post(`/scans/${first.id}/details`, { product: "Sponges", then: "list" });
   expect(res.headers.get("Location")).toBe(`/scans/${second.id}`);
   expect((await ann.post(`/scans/${second.id}/dismiss`, { flow: "next" })).headers.get("Location")).toBe("/");
 });
@@ -485,6 +609,7 @@ describe("one household can't reach another's data", () => {
     knows.delete(MILK_KROGER);
     unknown = (await board.scan(BEANS)).id;
     await board.photo(unknown, JPEG);
+    await addPicture(ann, BEANS);
     knows.add(MILK_KROGER);
     await board.scan(MILK);
     cartAdds = [];
@@ -492,7 +617,7 @@ describe("one household can't reach another's data", () => {
 
   const everythingOfAnns = () =>
     env.DB.batch(
-      ["scans", "scan_photos", "photo_readings", "items", "store_products", "scanners", "kroger_auth", "kroger_store"].map((t) =>
+      ["scans", "scan_photos", "photo_readings", "items", "item_photos", "store_products", "scanners", "kroger_auth", "kroger_store"].map((t) =>
         env.DB.prepare(`SELECT * FROM ${t} WHERE household_id = ?`).bind(ann.household),
       ),
     ).then((r) => JSON.stringify(r.map((x) => x.results)));
@@ -503,7 +628,7 @@ describe("one household can't reach another's data", () => {
       expect(html, path).not.toMatch(/Milk|Beans|ann@example\.com/);
     }
     const annScanner = await env.DB.prepare("SELECT id FROM scanners WHERE household_id = ?").bind(ann.household).first("id");
-    for (const path of [`/scans/${unknown}`, `/scans/${unknown}/photo`, `/items/${MILK_GTIN}`, `/scanners/${annScanner}`]) {
+    for (const path of [`/scans/${unknown}`, `/scans/${unknown}/photo`, `/items/${MILK_GTIN}`, `/items/${BEANS}/photo`, `/scanners/${annScanner}`]) {
       expect((await bob.get(path)).status, path).toBe(404);
     }
   });
@@ -514,11 +639,12 @@ describe("one household can't reach another's data", () => {
     const annId = await env.DB.prepare("SELECT id FROM users WHERE household_id = ?").bind(ann.household).first("id");
     const product = { id: "0001111099999", name: "Mine now", product: "Mine now", then: "list" };
     for (const [path, form] of [
-      ...["pick", "list", "retry", "in-cart", "dismiss", "undismiss", "details", "read"].map((a) => [`/scans/${unknown}/${a}`, product] as const),
+      ...["pick", "retry", "in-cart", "dismiss", "undismiss", "details", "read"].map((a) => [`/scans/${unknown}/${a}`, product] as const),
       ["/list/bought", {}],
       [`/list/${unknown}/bought`, {}],
       [`/items/${MILK_GTIN}`, { name: "Hacked", buy_mode: "list" }],
       [`/items/${MILK_GTIN}/product`, product],
+      [`/items/${BEANS}/photo/remove`, {}],
       [`/scanners/${scanner}`, { name: "Hacked" }],
       [`/scanners/${scanner}/remove`, {}],
       [`/household/${annId}/remove`, {}],
@@ -529,6 +655,8 @@ describe("one household can't reach another's data", () => {
       await bob.post(path, form as Record<string, string>);
       expect(await everythingOfAnns(), path).toBe(before);
     }
+    expect((await addPicture(bob, BEANS)).status).toBe(404);
+    expect(await everythingOfAnns()).toBe(before);
     expect(cartAdds).toHaveLength(0);
   });
 
@@ -715,9 +843,10 @@ describe("accounts", () => {
     const { id } = await board.scan(null);
     await board.photo(id, JPEG);
     await board.scan(MILK);
+    await addPicture(ann, MILK_GTIN);
     await ann.post("/store", STORE);
     await ann.post("/account/delete");
-    for (const t of ["users", "households", "sessions", "scans", "scan_photos", "items", "scanners", "kroger_auth", "kroger_store"]) {
+    for (const t of ["item_photos", "users", "households", "sessions", "scans", "scan_photos", "items", "scanners", "kroger_auth", "kroger_store"]) {
       expect(await count(t), t).toBe(0);
     }
   });

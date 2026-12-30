@@ -265,6 +265,7 @@ legend { padding: 0 0 .35rem; font-weight: 600; }
 
 .photo { display: block; width: 100%; max-height: 20rem; object-fit: contain; border-radius: 12px; background: var(--sunk); }
 .seen p { margin-top: .5rem; font-weight: 600; color: var(--warn); }
+.known { display: flex; align-items: center; gap: .85rem; }
 .wide { display: grid; }
 @media (min-width: 760px) {
   .wide { grid-template-columns: 1fr 1fr; }

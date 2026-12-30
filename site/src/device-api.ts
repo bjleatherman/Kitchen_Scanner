@@ -1,7 +1,8 @@
 import { Hono, type Context } from "hono";
-import { fillInName } from "./catalog";
+import { fillInName, fillInPicture } from "./catalog";
 import type { Env } from "./env";
 import { queueReading, readPhoto } from "./photo-reader";
+import { isJpeg, MAX_PHOTO } from "./pictures";
 import { getScan, receiveScan, wantsPhoto, type Scan, type ScanStatus } from "./scans";
 import { findByToken, pair, type Scanner } from "./scanners";
 import { warmStock } from "./stock";
@@ -21,7 +22,6 @@ const RESULT: Record<Exclude<ScanStatus, "processing">, DeviceResult> = {
   failed: "failed",
 };
 
-const MAX_PHOTO = 1_000_000;
 /** How long the scanner waits to hear whether another database knows the barcode. */
 const NAME_WAIT_MS = 2000;
 const SCAN_ID = /^[0-9a-f]{32}$/;
@@ -73,7 +73,9 @@ deviceApi.post("/scans", async (c) => {
   }
   if (scan.status === "needs_you" && scan.gtin) {
     const named = fillInName(c.env, scan.gtin).catch((e) => console.error("name lookup failed", e));
-    c.executionCtx.waitUntil(named);
+    c.executionCtx.waitUntil(
+      named.then(() => fillInPicture(c.env, scan.gtin!)).catch((e) => console.error("picture lookup failed", e)),
+    );
     await Promise.race([named, new Promise((done) => setTimeout(done, NAME_WAIT_MS))]);
   }
   // After the answer, so that it never slows the scanner down.
@@ -98,7 +100,7 @@ async function savePhoto(c: Context<Device>, table: "scan_photos" | "barcode_pho
   if (scan.status !== "needs_you") return c.body(null, 204);
 
   const jpeg = new Uint8Array(await c.req.arrayBuffer());
-  if (jpeg.length > MAX_PHOTO || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) {
+  if (!isJpeg(jpeg)) {
     return c.json({ error: "not a JPEG" }, 400);
   }
   await c.env.DB.prepare(

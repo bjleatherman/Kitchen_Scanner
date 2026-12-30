@@ -25,6 +25,10 @@ The code follows third-party copies of Kroger's documentation.
 
 - [ ] Open Food Facts and UPCitemdb accept requests from Cloudflare, which shares its addresses between customers.
 
+- [ ] Their pictures show the right package for about 20 real items that Kroger doesn't know. The site shows Kroger's picture first, then your own, then theirs.
+- [ ] Kroger's terms allow showing its pictures and keeping their addresses.
+- [ ] Adding a picture works from an iPhone and an Android phone.
+
 ## Hardware
 
 - [ ] The scanner's TX pin is 3.3 V.

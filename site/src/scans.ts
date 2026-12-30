@@ -1,9 +1,10 @@
 import { isStoreWeighed, parseBarcode } from "./barcode";
-import { ASK_AGAIN_AFTER, askKroger, fillInName } from "./catalog";
+import { ASK_AGAIN_AFTER, askKroger, fillInName, fillInPicture } from "./catalog";
 import { newId } from "./crypto";
 import { DAY, MINUTE, type Env } from "./env";
-import { addToCart, krogerConfigured, KrogerUnavailable, type KrogerProduct } from "./kroger";
+import { addToCart, fillInProducts, krogerConfigured, KrogerUnavailable, type KrogerProduct } from "./kroger";
 import { fullName, retryReadings, type Reading } from "./photo-reader";
+import { keepScanPhoto } from "./pictures";
 import type { Scanner } from "./scanners";
 import { forgetOldStock, getStore } from "./stock";
 
@@ -244,7 +245,10 @@ async function claim(
 
 async function settle(env: Env, household: string, ids: string[], outcome: Outcome): Promise<void> {
   for (const id of ids) await finish(env, household, id, outcome);
-  if (outcome.status === "added" || outcome.status === "listed") await deletePhotos(env, household, ids);
+  if (outcome.status === "added" || outcome.status === "listed") {
+    for (const id of ids) await keepScanPhoto(env, household, id);
+    await deletePhotos(env, household, ids);
+  }
 }
 
 async function deletePhotos(env: Env, household: string, ids: string[]): Promise<void> {
@@ -405,6 +409,14 @@ export async function runScheduled(env: Env): Promise<void> {
      WHERE s.status = 'needs_you' AND c.name IS NULL AND c.names_checked_at IS NULL LIMIT 3`,
   ).all<{ gtin: string }>();
   for (const { gtin } of nameless.results) await fillInName(env, gtin);
+
+  // In random order, so that a few that can't be answered don't hold up the rest.
+  const unseen = await env.DB.prepare(
+    `SELECT gtin FROM catalog c WHERE name IS NOT NULL AND image_url IS NULL AND pictures_checked_at IS NULL
+       AND EXISTS (SELECT 1 FROM scans s WHERE s.gtin = c.gtin AND s.scanned_at > ?) ORDER BY random() LIMIT 2`,
+  ).bind(now - 30 * DAY).all<{ gtin: string }>();
+  for (const { gtin } of unseen.results) await fillInPicture(env, gtin);
+  await fillInProducts(env);
 
   await retryReadings(env);
 }

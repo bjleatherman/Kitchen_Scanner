@@ -51,5 +51,5 @@ The instructions and the list of details are in `site/src/photo-reader/prompt.ts
 - A failed photo is tried 3 times, about 5 minutes apart. The item's page says why it failed, and **Read the photo again** tries at once.
 - Every failure is also in the Worker's logs in Cloudflare's dashboard, as `could not read a photo`.
 - Text on a package can't give the AI instructions that matter: its answer is only ever used as short, plain text in a form that a person checks.
-- The photo goes to the company that runs the model. It is deleted from the site once the item is dealt with, or after 30 days.
+- The photo goes to the company that runs the model. It is deleted from the site once the item is dealt with, or after 30 days. If the item has no other picture, the photo of the front is kept as its picture, which only your household can see and you can remove.
 - `npm run dev` runs without a Cloudflare login, so Cloudflare's models don't answer there. Claude's do, with a key added in Settings.
