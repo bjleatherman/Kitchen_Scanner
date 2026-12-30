@@ -10,7 +10,7 @@ interface Output {
 }
 
 /** Any Cloudflare Workers AI model that takes chat messages with pictures. */
-export const cloudflare: Ask = async (env, model, jpeg, signal) => {
+export const cloudflare: Ask = async ({ env }, model, jpeg, signal) => {
   const input = {
     messages: [
       { role: "system", content: SYSTEM },

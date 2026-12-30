@@ -9,13 +9,13 @@ export interface Env {
   LIMIT_SEARCH: RateLimit;
   SITE_URL: string;
   AI?: Ai;
-  /** Names from photo-reader/models.ts, separated by commas, in the order to try them. */
+  /** For households that haven't chosen: names from photo-reader/models.ts, separated by commas, in the order to try them. */
   PHOTO_READERS?: string;
-  /** Only needed for the Claude photo readers. */
-  ANTHROPIC_API_KEY?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   TOKEN_KEY?: string;
+  /** Encrypts AI keys in place of TOKEN_KEY. Only test-site.tsx sets it. */
+  AI_TOKEN_KEY?: string;
   KROGER_CLIENT_ID?: string;
   KROGER_CLIENT_SECRET?: string;
   DEV_LOGIN?: string;

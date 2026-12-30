@@ -1,9 +1,12 @@
 import { DAY, MINUTE, type Env } from "../env";
-import { chosenModels, MODELS } from "./models";
+import { claudeKeyProblem } from "./claude";
+import { MODELS } from "./models";
+import { loadAi, noteProblem, type Ai } from "./settings";
 import { parseAnswer, PROMPT_VERSION, sawProduct, type Reading } from "./prompt";
 
 export { fullName, searchWords, sawProduct, cleanReading, type Reading } from "./prompt";
-export { chosenModels, isReady, MODELS } from "./models";
+export { MODELS } from "./models";
+export { chooseReaders, isReady, loadAi, removeKey, saveClaudeKey, type Ai } from "./settings";
 
 /** A photo's request may only run on for 30 seconds after the scanner has its answer. */
 const ALL_TRIES_MS = 27_000;
@@ -17,13 +20,13 @@ const MAX_A_DAY = 60;
 export interface Read { reading: Reading; ms: number; dollars: number }
 
 /** Asks one model about a photo. Throws if it gives no usable answer in time. */
-export async function readWith(env: Env, name: string, jpeg: Uint8Array, timeoutMs = ONE_TRY_MS): Promise<Read> {
+export async function readWith(ai: Ai, name: string, jpeg: Uint8Array, timeoutMs = ONE_TRY_MS): Promise<Read> {
   const model = MODELS[name]!;
   const start = Date.now();
   const signal = AbortSignal.timeout(timeoutMs);
   const timeout = new Promise<never>((_, reject) =>
     signal.addEventListener("abort", () => reject(new Error(`No answer within ${Math.round(timeoutMs / 1000)} seconds`))));
-  const answer = await Promise.race([model.ask(env, model.id, jpeg, signal), timeout]);
+  const answer = await Promise.race([model.ask(ai, model.id, jpeg, signal), timeout]);
   return {
     reading: parseAnswer(answer.text),
     ms: Date.now() - start,
@@ -32,18 +35,21 @@ export async function readWith(env: Env, name: string, jpeg: Uint8Array, timeout
 }
 
 /** Goes down the chosen models until one sees a product. Null if every one of them failed. */
-async function readWithChosen(env: Env, jpeg: Uint8Array): Promise<{ reading: Reading; reader: string } | null> {
+async function readWithChosen(ai: Ai, jpeg: Uint8Array): Promise<{ reading: Reading; reader: string } | null> {
   const end = Date.now() + ALL_TRIES_MS;
   let best: { reading: Reading; reader: string } | null = null;
-  for (const name of chosenModels(env)) {
+  for (const name of ai.readers) {
     const left = end - Date.now();
     if (left < 3000) break;
     try {
-      const { reading } = await readWith(env, name, jpeg, Math.min(left, ONE_TRY_MS));
+      const { reading } = await readWith(ai, name, jpeg, Math.min(left, ONE_TRY_MS));
+      await noteProblem(ai, MODELS[name]!.company, null);
       best = { reading, reader: `${name} v${PROMPT_VERSION}` };
       if (sawProduct(reading)) break;
     } catch (e) {
       console.warn(`${name} could not read a photo:`, e instanceof Error ? e.message : e);
+      const problem = claudeKeyProblem(e);
+      if (problem) await noteProblem(ai, MODELS[name]!.company, problem);
     }
   }
   return best;
@@ -51,7 +57,7 @@ async function readWithChosen(env: Env, jpeg: Uint8Array): Promise<{ reading: Re
 
 /** Marks a scan's photo as waiting to be read. Returns false if no model is set up, or the day's limit is reached. */
 export async function queueReading(env: Env, household: string, scan: string): Promise<boolean> {
-  if (!chosenModels(env).length) return false;
+  if (!(await loadAi(env, household)).readers.length) return false;
   const now = Date.now();
   const today = await env.DB.prepare(
     "SELECT COALESCE(SUM(MAX(tries, 1)), 0) AS n FROM photo_readings WHERE household_id = ? AND updated_at > ?",
@@ -70,7 +76,7 @@ export async function readPhoto(env: Env, household: string, scan: string): Prom
     .bind(household, scan).first<{ jpeg: number[] }>();
   await env.DB.prepare("UPDATE photo_readings SET tries = tries + 1, updated_at = ? WHERE household_id = ? AND scan_id = ?")
     .bind(Date.now(), household, scan).run();
-  const read = row && (await readWithChosen(env, new Uint8Array(row.jpeg)));
+  const read = row && (await readWithChosen(await loadAi(env, household), new Uint8Array(row.jpeg)));
   await env.DB.prepare(
     read
       ? "UPDATE photo_readings SET state = 'done', reading = ?, reader = ?, updated_at = ? WHERE household_id = ? AND scan_id = ?"
