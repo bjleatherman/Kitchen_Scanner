@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { fillInName, fillInPicture } from "./catalog";
 import type { Env } from "./env";
+import { toHex } from "./jpeg";
 import { queueReading, readPhoto } from "./photo-reader";
 import { hasRoom, isJpeg, MAX_PHOTO } from "./pictures";
 import { getScan, receiveScan, wantsPhoto, type Scan, type ScanStatus } from "./scans";
@@ -50,7 +51,8 @@ deviceApi.use(async (c, next) => {
   c.set("scanner", scanner);
   const { success } = await c.env.LIMIT_SCANS.limit({ key: scanner.id });
   if (!success) return c.json({ error: "slow down" }, 429);
-  c.executionCtx.waitUntil(noteSeen(c.env, scanner).catch((e) => console.error("could not note a scanner", e)));
+  // A check-in notes it itself.
+  if (!c.req.path.endsWith("/check-in")) c.executionCtx.waitUntil(noteSeen(c.env, scanner).catch((e) => console.error("could not note a scanner", e)));
   return next();
 });
 
@@ -109,9 +111,9 @@ async function savePhoto(c: Context<Device>, table: "scan_photos" | "barcode_pho
   }
   if (!(await hasRoom(c.env, scan.household_id, jpeg.length))) return c.json({ error: "no room for more photos" }, 413);
   await c.env.DB.prepare(
-    `INSERT OR REPLACE INTO ${table} (household_id, scan_id, jpeg, created_at) VALUES (?, ?, ?, ?)`,
+    `INSERT OR REPLACE INTO ${table} (household_id, scan_id, jpeg, created_at) VALUES (?, ?, unhex(?), ?)`,
   )
-    .bind(scan.household_id, scan.id, jpeg, Date.now())
+    .bind(scan.household_id, scan.id, toHex(jpeg), Date.now())
     .run();
   return scan;
 }

@@ -1,4 +1,4 @@
-import { base64 } from "./base64";
+import { base64 } from "../jpeg";
 import type { Ask } from "./models";
 import { ask, SCHEMA, SYSTEM } from "./prompt";
 

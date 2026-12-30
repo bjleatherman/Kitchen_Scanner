@@ -26,12 +26,12 @@ export async function askKroger(env: Env, gtin: string): Promise<KrogerProduct |
 
 /** Fills in a name from the backup databases. Runs after the board has had its answer. */
 export async function fillInName(env: Env, gtin: string): Promise<void> {
-  if (isStoreWeighed(gtin)) return;
   const item = await env.DB.prepare("SELECT name, names_checked_at FROM catalog WHERE gtin = ?")
     .bind(gtin)
     .first<{ name: string | null; names_checked_at: number | null }>();
   if (!item || item.name || item.names_checked_at) return;
-  const { match, answered } = await lookUpName(gtin);
+  // No database has those that a store weighed. Noted as answered, so that the 5-minute job leaves it alone.
+  const { match, answered } = isStoreWeighed(gtin) ? { match: null, answered: true } : await lookUpName(gtin);
   if (match) {
     await env.DB.prepare(
       `UPDATE catalog SET name = ?, brand = ?, size = ?, image_url = ?, pictures = ?, source = ?, names_checked_at = ?

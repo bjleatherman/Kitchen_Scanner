@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { toHex } from "./jpeg";
 
 // Which picture to show for an item: Kroger's, then the household's own, then a backup database's.
 // Own pictures are private, so every query on item_photos must filter by household_id.
@@ -26,14 +27,14 @@ export const pictureOfItem = (t: string) => `COALESCE(k.image_url,
   c.image_url)`;
 
 export const savePicture = (env: Env, household: string, gtin: string, jpeg: Uint8Array) =>
-  env.DB.prepare("INSERT OR REPLACE INTO item_photos (household_id, gtin, jpeg, created_at) VALUES (?, ?, ?, ?)")
-    .bind(household, gtin, jpeg, Date.now())
+  env.DB.prepare("INSERT OR REPLACE INTO item_photos (household_id, gtin, jpeg, created_at) VALUES (?, ?, unhex(?), ?)")
+    .bind(household, gtin, toHex(jpeg), Date.now())
     .run();
 
 export const readPicture = (env: Env, household: string, gtin: string) =>
-  env.DB.prepare("SELECT jpeg FROM item_photos WHERE household_id = ? AND gtin = ?")
+  env.DB.prepare("SELECT hex(jpeg) AS jpeg FROM item_photos WHERE household_id = ? AND gtin = ?")
     .bind(household, gtin)
-    .first<{ jpeg: number[] }>();
+    .first<{ jpeg: string }>();
 
 export const removePicture = (env: Env, household: string, gtin: string) =>
   env.DB.prepare("DELETE FROM item_photos WHERE household_id = ? AND gtin = ?").bind(household, gtin).run();
