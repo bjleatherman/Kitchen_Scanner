@@ -272,6 +272,10 @@ interface PickerProps {
   error?: string;
   button: string;
   store: HouseholdStore | null;
+  /** The results aren't what was searched for, only close to it. */
+  similar: boolean;
+  /** Whether the choice also counts for the next time the barcode is scanned. */
+  remembered: boolean;
 }
 
 const Picker: FC<PickerProps & { title: string }> = (p) => (
@@ -284,7 +288,12 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
     {p.error && <p class="notice" role="status">{p.error}</p>}
     {p.query && !p.error && p.results.length === 0 && (
       <p class="empty">
-        {p.store ? <>Nothing found at {p.store.name}. Try fewer words, or <a href="/store">change your store</a>.</> : "Nothing found. Try fewer words."}
+        {p.store ? <>Nothing found at {p.store.name}, and nothing similar. Try other words, or <a href="/store">change your store</a>.</> : "Nothing found, and nothing similar. Try other words."}
+      </p>
+    )}
+    {p.similar && (
+      <p class="notice" role="status">
+        <span><strong>No match for “{p.query}”{p.store && ` at ${p.store.name}`}.</strong> These are similar, not the same.</span>
       </p>
     )}
     {p.results.length > 0 && (
@@ -301,6 +310,7 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
                 <span class="grow">
                   <strong>{r.name}</strong>
                   <small>{[r.brand, r.size].filter(Boolean).join(" · ")}</small>
+                  {p.similar && <span class="status warn"><Icon name="question" />Similar item</span>}
                   {p.store && <Stock stock={r.stock} store={p.store} />}
                 </span>
                 <span class="pick">{p.button}</span>
@@ -312,7 +322,8 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
     )}
     {p.results.length > 0 && (
       <p class="hint">
-        Check the size. That exact package is what gets bought.
+        {p.similar ? "Check the brand, the flavor or kind, and the size." : "Check the size."} That exact package is what gets bought
+        {p.similar && p.remembered ? ", also the next time you scan this." : "."}
         {p.store && ` Stock is for ${p.store.fulfillment} at ${p.store.name}.`}
       </p>
     )}

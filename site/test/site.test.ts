@@ -25,6 +25,9 @@ let cartAdds: { upc: string; quantity: number; token: string; modality: string }
 /** What the store has. Undefined means Kroger says nothing about stock, and null that the store doesn't sell it. */
 let milkAtStore: object | null | undefined;
 let productCalls: number;
+/** The name searches Kroger finds something for. Null means all of them. */
+let findable: string[] | null;
+let searched: string[];
 let milkPicture: string | undefined;
 let foodFacts: object | null;
 let upcItems: object[];
@@ -46,6 +49,8 @@ beforeEach(() => {
   knows = new Set([MILK_KROGER]);
   cartAdds = [];
   productCalls = 0;
+  findable = null;
+  searched = [];
   milkPicture = undefined;
   foodFacts = { product_name: "Fancy Beans" };
   upcItems = [];
@@ -64,6 +69,9 @@ beforeEach(() => {
         productCalls++;
         if (kroger === "down") return new Response("", { status: 503 });
         const id = url.searchParams.get("filter.productId");
+        const term = url.searchParams.get("filter.term");
+        if (term !== null) searched.push(term);
+        if (term !== null && findable && !findable.includes(term)) return json({ data: [] });
         const atStore = url.searchParams.has("filter.locationId");
         if (atStore && milkAtStore === null) return json({ data: [] });
         const item = { size: "1 gal", ...(atStore && milkAtStore) };
@@ -456,6 +464,44 @@ test("larger copies are only asked for where they are known to exist", () => {
     .toBe("https://images.openfoodfacts.org/images/products/000/111/front_en.4.full.jpg");
   expect(largerPicture("/scans/abc/photo")).toBeUndefined();
   expect(largerPicture("https://shop.example/medium/a.jpg")).toBeUndefined();
+});
+
+describe("similar items", () => {
+  const NAME = { brand: "Acme", product: "Oat Milk", variety: "Vanilla", size: "64 fl oz" };
+
+  test("when Kroger has no match, similar items are offered and nothing is added until one is picked", async () => {
+    findable = ["Oat Milk"];
+    const { id } = await board.scan(null);
+    const res = await ann.post(`/scans/${id}/details`, { ...NAME, then: "kroger" });
+    const html = await ann.page(res.headers.get("Location")!.split("#")[0]!);
+    expect(searched).toEqual(["Acme Oat Milk Vanilla", "Acme Oat Milk", "Oat Milk Vanilla", "Oat Milk"]);
+    expect(html).toContain("These are similar, not the same.");
+    expect(html).toContain("Similar item");
+    expect(cartAdds).toHaveLength(0);
+    await ann.post(`/scans/${id}/pick`, { id: MILK_KROGER, name: "Milk" });
+    expect(cartAdds).toMatchObject([{ upc: MILK_KROGER, quantity: 1 }]);
+  });
+
+  test("a match is never called similar, and costs one search", async () => {
+    await board.scan(MILK);
+    expect(await ann.page(`/items/${MILK_GTIN}?q=Acme+Oat+Milk`)).not.toContain("Similar item");
+    expect(searched).toEqual(["Acme Oat Milk"]);
+  });
+
+  test("Kroger being down is an error, not a missing match", async () => {
+    await board.scan(MILK);
+    kroger = "down";
+    const html = await ann.page(`/items/${MILK_GTIN}?q=Acme+Oat+Milk`);
+    expect(html).toContain("Kroger product search error 503");
+    expect(html).not.toMatch(/No match for|nothing similar/);
+  });
+
+  test("when nothing is similar either, it says so after a few tries", async () => {
+    await board.scan(MILK);
+    findable = [];
+    expect(await ann.page(`/items/${MILK_GTIN}?q=One+Two+Three+Four+Five+Six`)).toContain("nothing similar");
+    expect(searched.length).toBeLessThanOrEqual(5);
+  });
 });
 
 test("identifying one unknown item goes on to the next, then home", async () => {

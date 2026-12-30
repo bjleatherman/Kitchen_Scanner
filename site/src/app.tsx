@@ -25,8 +25,9 @@ import {
 import { isJpeg, MAX_PHOTO, pictureOfItem, readPicture, removePicture, savePicture } from "./pictures";
 import { createPairingCode, listScanners, ONLINE_FOR, PAIRING_MINUTES, removeScanner, saveScanner } from "./scanners";
 import {
-  checkStock, getStore, knownStock, searchAtStore, setFulfillment, setStore, warmStock, type HouseholdStore,
+  checkStock, getStore, knownStock, setFulfillment, setStore, warmStock, type HouseholdStore,
 } from "./stock";
+import { searchOrSimilar } from "./similar";
 import { Page, type Flash, type PageOptions } from "./ui";
 import {
   DeleteAccount, detailsOf, EditItem, EditScanner, headline, Identify, InviteLink, Items, Join, List, PairingCode, PhotoReading, scannerLead, Scans,
@@ -211,9 +212,19 @@ async function limited<T>(c: Ctx, query: string, find: () => Promise<T[]>): Prom
   }
 }
 
-async function search(c: Ctx, query: string, store: HouseholdStore | null) {
-  return { store, ...(await limited<KrogerProduct>(c, query, () => searchAtStore(c.env, store, query))) };
+/** `known` is what is known about the item. It helps to find similar ones, unless something else was typed. */
+async function search(c: Ctx, query: string, store: HouseholdStore | null, known: Reading | null) {
+  let similar = false;
+  const found = await limited<KrogerProduct>(c, query, async () => {
+    const details = known && query === searchWords(known) ? known : null;
+    const f = await searchOrSimilar(c.env, store, query, details);
+    similar = f.similar;
+    return f.results;
+  });
+  return { store, similar, ...found };
 }
+
+const SEARCHED_FOR = ["brand", "product", "variety", "size", "category"] as const;
 
 app.get("/scans/:id", async (c) => {
   const scan = await c.env.DB.prepare(`${SCAN_ROWS} AND s.id = ?`)
@@ -227,6 +238,9 @@ app.get("/scans/:id", async (c) => {
     : 1;
   const saved = scan.details ? (JSON.parse(scan.details) as Reading) : null;
   const query = c.req.query("q") ?? (saved ? searchWords(saved) : scan.item_name) ?? "";
+  // Without a barcode the details aren't saved, so the button that starts the search sends them along.
+  const sent = cleanReading(pick(c.req.query(), SEARCHED_FOR));
+  const known = sawProduct(sent) ? sent : saved;
   // Read by the AI, or typed in here and looked up a moment ago.
   const digits = c.req.query("code") ?? (scan.reading ? (JSON.parse(scan.reading) as Reading).barcode : "") ?? "";
   const gtin = parseBarcode(digits);
@@ -246,7 +260,7 @@ app.get("/scans/:id", async (c) => {
       canRead={(await loadAi(c.env, household(c))).readers.length > 0}
       waiting={waiting ?? 1}
       number={number}
-      picker={{ action: `/scans/${scan.id}/pick`, button: "Add", query, ...(await search(c, query, await getStore(c.env, household(c)))) }}
+      picker={{ action: `/scans/${scan.id}/pick`, button: "Add", query, remembered: scan.gtin !== null, ...(await search(c, query, await getStore(c.env, household(c)), known)) }}
     />,
     { back: { href: "/", label: "Scans" }, lead: scan.gtin ? "Pick it once, and it's remembered." : undefined },
   );
@@ -320,7 +334,7 @@ app.post("/scans/:id/details", async (c) => {
   }
   await describeItem(c.env, scan, details);
   if (form.then === "kroger") {
-    return c.redirect(`/scans/${scan.id}?${new URLSearchParams({ q: searchWords(details) })}#find`, 303);
+    return c.redirect(`/scans/${scan.id}?${new URLSearchParams({ q: searchWords(details), ...(!scan.gtin && pick(details, SEARCHED_FOR)) })}#find`, 303);
   }
   await putOnList(c.env, scan, fullName(details));
   flash(c, outcome((await getScan(c.env, household(c), scan.id)) ?? scan));
@@ -485,7 +499,7 @@ app.get("/items/:gtin", async (c) => {
     <EditItem
       item={item}
       stock={store && buys ? await checkStock(c.env, store, [buys]) : new Map()}
-      picker={{ action: `/items/${item.gtin}/product`, button: "Choose", query, ...(await search(c, query, store)) }}
+      picker={{ action: `/items/${item.gtin}/product`, button: "Choose", query, remembered: true, ...(await search(c, query, store, detailsOf(item))) }}
     />,
     { back: { href: "/items", label: "Items" } },
   );
@@ -499,8 +513,8 @@ function changedDetails(item: ItemRow, name: string, form: Record<string, unknow
   return same ? null : typed;
 }
 
-const pick = (form: Record<string, unknown>, keys: string[]) =>
-  Object.fromEntries(keys.filter((k) => typeof form[k] === "string").map((k) => [k, form[k]]));
+const pick = (form: object, keys: readonly string[]) =>
+  Object.fromEntries(Object.entries(form).filter(([k, v]) => keys.includes(k) && typeof v === "string"));
 
 app.get("/items/:gtin/photo", async (c) => {
   const row = await readPicture(c.env, household(c), c.req.param("gtin"));

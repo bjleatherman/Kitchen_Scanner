@@ -14,6 +14,7 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] Stock on the list matches Kroger's app for a few items: in stock, out of stock, and not available for pickup. Kroger's documentation contradicts itself on whether a lookup by product ID also looks at the store. If everything says "Stock unknown", it doesn't, and `productsAtStore` has to ask for one product at a time (`/products/{id}`).
 - [ ] An item with "Not sold at your store" really isn't sold there. The site says this when Kroger returns nothing for it.
 - [ ] With delivery chosen on the store page, an added item is in the cart for delivery.
+- [ ] When Kroger has no match for a name, it returns nothing. If it returns loosely related products instead, the site takes them for matches and never says "similar" (`searchOrSimilar` in `site/src/similar.ts`).
 - [ ] Kroger's terms allow saving product names and sizes.
 
 ## Google sign-in
