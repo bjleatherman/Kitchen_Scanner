@@ -3,7 +3,7 @@ import { describeFirmware } from "./firmware";
 import type { KrogerProduct, KrogerStore, StoreStock } from "./kroger";
 import { cleanReading, fullName, isReady, MODELS, sawProduct, type Ai, type Reading } from "./photo-reader";
 import type { Scan, ScanStatus } from "./scans";
-import { isOnline, type Scanner } from "./scanners";
+import { isOnline, PHOTO_STARTS, type PhotoStart, type Scanner } from "./scanners";
 import { availability, type HouseholdStore, type StockMap } from "./stock";
 import { Button, Confirm, Icon, Thumb, Zoom, type IconName } from "./ui";
 
@@ -1004,6 +1004,13 @@ const Steps: FC<{ name: string; value: number; steps: number[]; show: (n: number
   </select>
 );
 
+const PHOTO_START_LABELS: Record<PhotoStart, string> = {
+  auto: "Automatically",
+  shake: "After I shake it 3 times",
+  hold: "When it's held in a hand",
+  button: "Only with the button",
+};
+
 const seconds = (n: number) => (n === 1 ? "1 second" : `${n} seconds`);
 
 const FirmwareStatus: FC<{ sent: string | null }> = ({ sent }) => {
@@ -1026,8 +1033,18 @@ export const EditScanner: FC<{ scanner: Scanner; clock: Clock }> = ({ scanner: s
         <small>Lower it if the scanner reacts to things in the can.</small>
       </label>
       <label>
-        Take a photo if nothing reads after
-        <Steps name="photo_after_ms" value={s.settings.photo_after_ms} steps={[1000, 2000, 3000, 5000]} show={(n) => seconds(n / 1000)} />
+        When no barcode can be read, take a photo
+        <select name="photo_start">
+          {PHOTO_STARTS.map((p) => (
+            <option value={p} selected={p === s.settings.photo_start}>{PHOTO_START_LABELS[p]}</option>
+          ))}
+        </select>
+        <small>The scanner's photo button works in every case. The first three need the distance sensor.</small>
+      </label>
+      <label>
+        If automatic or held in a hand, wait
+        <Steps name="photo_after_ms" value={s.settings.photo_after_ms} steps={[1000, 2000, 3000, 5000, 8000]} show={(n) => seconds(n / 1000)} />
+        <small>At least 6 seconds on a scanner that reads barcodes with its camera, and at least 3 if held in a hand.</small>
       </label>
       <label>
         Time to turn an unknown item around

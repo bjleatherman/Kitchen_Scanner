@@ -1,6 +1,6 @@
 # Reading photos of unknown items
 
-1. A scan's barcode isn't in Kroger or the backup databases, or no barcode could be read.
+1. A scan's barcode isn't in Kroger or the backup databases, or [no barcode could be read](#when-the-barcode-cant-be-read).
 2. The scanner gives two rising beeps and all 8 lights turn amber. They go out one by one, about 5 seconds in total. **Turn the front of the package to the camera.**
 3. The lights turn white. **Hold still.** A flash and a double click mean the photo is taken.
 4. An AI reads the brand, product, flavor, size and anything else useful.
@@ -10,11 +10,38 @@ With a distance sensor, the photo comes early once the package has been turned a
 
 ## When the barcode can't be read
 
-The scanner also sends the picture in which it couldn't read the barcode, so the site shows two photos. The AI gets both, and copies the digits printed under the barcode as a second try.
+Press the photo button, on [pin D2](setup.md#5-a-scanner), or tap BOOT on the board. That always works, even without a distance sensor. The scanner's page on the site sets what else starts a photo. A change arrives within 5 minutes, or at once after a restart.
+
+| Setting | A photo starts when | Notes |
+| --- | --- | --- |
+| **Automatically** (default) | Something stays close for the time you set, 6 seconds or more in the camera builds | Also reacts to lids and trash near the sensor |
+| **After I shake it 3 times** | You move the item toward the scanner and away 3 times, at least 3 cm and quickly | Counts down for 2 seconds. Hold the front to the camera. Takes only that one photo |
+| **When it's held in a hand** | Like automatic, but it must keep moving a little, as a hand does | Rest your hands and it may take you for a lid. Move the item a bit |
+| **Only with the button** | Never by itself | |
+
+The first three were simulated 200 times per case, with made-up movements, so **the real can may differ**. `make test` in `firmware` prints the numbers.
+
+| Case | Automatic | 3 shakes | Held in a hand | Button |
+| --- | --- | --- | --- | --- |
+| Tossed fast or slowly, several in a row | No photo. A slow one can start the countdown | Ignored | Ignored | Ignored |
+| Lid that opens and stays open in view | Photo | Ignored | No photo. Rarely starts the countdown | Ignored |
+| Swing lid | Photo if it stops in view | Ignored | Often starts the countdown, few photos | Ignored |
+| Arm in the can for up to 8 seconds | Some photos | Ignored | Can start the countdown, no photo | Ignored |
+| Item thrown away while you stay close | Photo | Ignored | Starts the countdown, no photo | Ignored |
+| Someone walking past | Ignored | Ignored | Ignored | Ignored |
+| Wiping the can | Photo | Can start the countdown, no photo | Ignored | Ignored |
+| Trash piled up near the sensor | Photo | Ignored | Few photos, when it shifts | Ignored |
+| Dark or shiny item that the sensor keeps losing | Ignored | Can start the countdown, no photo | Ignored | Works |
+| Tying up the bag with hands near the sensor | Photo | Ignored | **Photo. Not solved** | Ignored |
+| No distance sensor | Never starts | Never starts | Never starts | Works |
+
+With the USB cable connected, `pio device monitor` says why each countdown started and why it was called off. Logic: `shake_check.h`, `hand_check.h` and `scan_gate.h` in `firmware/lib/core/src`.
+
+Except after shaking, the scanner also sends the picture in which it couldn't read the barcode, so the site shows two photos. The AI gets both, and copies the digits printed under the barcode as a second try.
 
 An AI can misread a digit, and about 1 wrong number in 10 still passes the barcode's built-in check. So the number never does anything by itself. The site looks up what it belongs to and shows that next to the pictures. Once you tap **It's right, use it**, it's treated like a normal scan. If you correct the digits, the site shows what the new number is before using it.
 
-If the package is taken away before the second photo, only the picture of the barcode is sent.
+If the package is taken away before the second photo, only the picture of the barcode is sent. With **When it's held in a hand** or after shaking, nothing is sent.
 
 ## Choosing the AI
 

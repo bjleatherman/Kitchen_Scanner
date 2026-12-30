@@ -1,13 +1,18 @@
 // Runs on a computer, not the board: `make test`
+#include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <random>
+#include <string>
 #include <vector>
 
 #include "barcode.h"
+#include "button_press.h"
 #include "camera_reads.h"
 #include "photo_countdown.h"
 #include "scan_gate.h"
 #include "setup_code.h"
+#include "shake_check.h"
 #include "wifi_help.h"
 
 static int checks = 0, failures = 0;
@@ -99,23 +104,63 @@ static void testDifferentCodeIsAcceptedAtOnce() {
   CHECK(b.read("A") == Read::StillShowing);
 }
 
+// A hand holding something up: never quite still.
+static int inHand(uint64_t t, int around) {
+  return around + std::lround(5 * std::sin(t / 390.0) + 3 * std::sin(t / 170.0));
+}
+
 static void testPhoto() {
   Bench b;
+  const auto holdInHand = [&](uint64_t forMs) {
+    for (const uint64_t end = b.now + forMs; b.now < end;) b.hold(inHand(b.now, 80), 50);
+  };
+  ScanGate::Config config;
+  for (const auto start : {ScanGate::PhotoStart::ButtonOnly, ScanGate::PhotoStart::Shake}) {
+    config.photoStart = start;
+    b.gate.configure(config);
+    b.clear();
+    holdInHand(8000);
+    CHECK(!b.gate.photoDue(b.now) && b.gate.photoProgress(b.now) == -1);
+  }
+
+  b.gate = ScanGate();  // Automatic: anything close, as still as it likes
   b.clear();
   b.hold(80, 1000);
   CHECK(b.gate.photoProgress(b.now) > 0 && b.gate.photoProgress(b.now) < 100);
   CHECK(!b.gate.photoDue(b.now));
   b.hold(80, 1200);
   CHECK(b.gate.photoDue(b.now));
+  CHECK(!b.gate.photoDue(b.now));
+
+  config.photoStart = ScanGate::PhotoStart::Hold;
+  b.gate.configure(config);
+  b.clear();
+  holdInHand(1500);
+  CHECK(b.gate.photoProgress(b.now) > 0 && b.gate.photoProgress(b.now) < 100);
+  CHECK(!b.gate.photoDue(b.now));
+  holdInHand(1700);
+  CHECK(b.gate.photoDue(b.now));
   CHECK(b.gate.photoProgress(b.now) == -1);  // taken
   CHECK(!b.gate.photoDue(b.now));
   CHECK(b.read("A") == Read::Accepted);  // read late, after the photo
 
   b.clear();
-  b.hold(80, 100);
+  holdInHand(100);
   b.read("B");
-  b.hold(80, 5000);
+  holdInHand(5000);
   CHECK(!b.gate.photoDue(b.now));
+}
+
+static void testButton() {
+  using Press = ButtonPress::Press;
+  ButtonPress button(3000);
+  CHECK(button.update(0, false) == Press::None);
+  CHECK(button.update(100, true) == Press::None && button.update(110, false) == Press::None);  // a bounce
+  CHECK(button.update(200, true) == Press::None && button.update(400, false) == Press::Short);
+  CHECK(button.heldFor() == 200);
+  CHECK(button.update(410, false) == Press::None);
+  CHECK(button.update(1000, true) == Press::None && button.update(4000, true) == Press::Long);
+  CHECK(button.update(5000, true) == Press::None && button.update(5100, false) == Press::None);
 }
 
 static void testFlickerAndLostSensor() {
@@ -240,6 +285,132 @@ static void testPhotoCountdown() {
   CHECK(!lights.running() && lights.update(9000) == Step::Idle);
 }
 
+// What happens at the can, in each mode. `scene` gives the distance to the nearest thing at each
+// moment. The movements are made up, not measured.
+using Start = ScanGate::PhotoStart;
+enum class Outcome { Nothing, BeepOnly, Photo };
+template <typename Scene>
+static Outcome atTheCan(Scene scene, Start start, uint32_t photoAfterMs, unsigned seed, uint64_t forMs = 30000) {
+  ScanGate gate;
+  ScanGate::Config config;
+  config.photoStart = start;
+  config.photoAfterMs = photoAfterMs;
+  gate.configure(config);
+  PhotoCountdown countdown;
+  ShakeCheck shakes;
+  using Why = PhotoCountdown::Why;
+  std::mt19937 random(seed);
+  std::normal_distribution<float> noise(0, 2);  // a guess at how much the sensor's readings wander
+  bool beeped = false, asked = false;
+  const auto begin = [&](uint64_t now, Why why) {
+    if (countdown.running()) return;
+    beeped = asked = true;
+    countdown.start(now, true, why);
+  };
+  for (uint64_t t = 0; t < forMs; t += 33) {
+    const uint64_t now = 100000 + t;
+    int mm = t < 1000 ? ScanGate::NOTHING : scene(t - 1000);
+    if (mm >= 0) mm = std::max(0L, std::lround(mm + noise(random)));
+    gate.onDistance(now, mm);
+    gate.tick(now);
+    countdown.onDistance(now, mm);
+    const bool shaken = shakes.update(now, mm);
+    if (!countdown.running() && !gate.itemPresent()) asked = false;
+    if (gate.photoDue(now) && !asked) begin(now, start == Start::Hold ? Why::Held : Why::Asked);
+    if (shaken && start == Start::Shake) begin(now, Why::Shaken);
+    if (countdown.running() && countdown.update(now) == PhotoCountdown::Step::TakePhoto) return Outcome::Photo;
+  }
+  return beeped ? Outcome::BeepOnly : Outcome::Nothing;
+}
+
+static void testAtTheCan() {
+  constexpr int NOTHING = ScanGate::NOTHING;
+  constexpr int RUNS = 200;
+  std::printf("%-46s%s\n", "Of 200 simulated runs: countdowns, photos", "  automatic      shake       hold");
+  // Runs a scene many times in each mode, with different noise, and with both the shortest wait and
+  // the camera builds'. The limits are for photos: at least this many when wanted, or at most.
+  struct Limit { int least, most; };
+  constexpr Limit ANY{0, RUNS}, NONE{0, 0}, ALL{RUNS, RUNS};
+  constexpr Limit FEW{0, RUNS / 10}, MOST{RUNS * 9 / 10, RUNS};  // only partly solved
+  const auto run = [&](const char *name, Limit shake, Limit hold, auto scene) {
+    std::printf("  %-44s", name);
+    for (const Start start : {Start::Automatic, Start::Shake, Start::Hold}) {
+      int beeps = 0, photos = 0;
+      for (int i = 0; i < RUNS; i++) {
+        const Outcome o = atTheCan([&](uint64_t t) { return scene(t, i); }, start, i % 2 ? 6000 : 1000, i);
+        beeps += o != Outcome::Nothing;
+        photos += o == Outcome::Photo;
+      }
+      std::printf("  %3d, %3d ", beeps, photos);
+      const Limit limit = start == Start::Shake ? shake : start == Start::Hold ? hold : ANY;
+      CHECK(photos >= limit.least && photos <= limit.most);
+    }
+    std::printf("\n");
+  };
+
+  // Meant to be photographed.
+  run("held up", NONE, ALL, [&](uint64_t t, int i) { return t > 25000 ? NOTHING : inHand(t + i * 97, 70 + i % 30); });
+  run("held up, then turned around", NONE, MOST, [&](uint64_t t, int i) {
+    if (t > 7000 && t < 7600) return NOTHING;
+    return inHand(t + i * 97, t < 7000 ? 80 : 130);
+  });
+  run("held up in front of an open lid", NONE, ALL, [&](uint64_t t, int i) {
+    return t > 5000 && t < 22000 ? inHand(t + i * 97, 70) : 115;
+  });
+  run("shaken 3 to 4 times, then held up", ALL, ANY, [&](uint64_t t, int i) {
+    const int once = 350 + i * 2;  // milliseconds for there and back
+    const int wide = 30 + i % 30;
+    if (t < 1000u + 3.6 * once && t >= 1000) return 100 - int(wide * std::cos((t - 1000) * 2 * M_PI / once));
+    return inHand(t + i * 97, 90);
+  });
+  run("shaken in and out of view, then held up", ALL, ANY, [&](uint64_t t, int i) {
+    const unsigned half = 200 + i;
+    return t < 8 * half && (t / half) % 2 ? NOTHING : inHand(t + i * 97, 90);
+  });
+
+  // Not meant to be.
+  run("tossed", NONE, NONE, [&](uint64_t t, int i) { return t < 100u + i ? 60 + int(t) / 5 : NOTHING; });
+  run("lowered in slowly", NONE, NONE, [&](uint64_t t, int i) {
+    const int takes = 1000 + i * 8;
+    return int(t) < takes ? 40 + int(t) * 120 / takes : NOTHING;
+  });
+  run("several tossed in a row", NONE, NONE, [&](uint64_t t, int i) {
+    return t % 1500 < 500u + i ? inHand(t, 80) : NOTHING;
+  });
+  run("lid opens, stays open, closes", NONE, NONE, [&](uint64_t t, int i) {
+    if (t > 20000) return NOTHING;
+    const int opensFor = 300 + i * 2;
+    return 60 + i % 50 + (int(t) < opensFor ? (opensFor - int(t)) / 5 : 0);
+  });
+  run("motion lid opening and closing", NONE, NONE, [&](uint64_t t, int) { return t % 6000 < 5000 ? 90 : NOTHING; });
+  run("swing lid settling in view", NONE, FEW, [&](uint64_t t, int i) {
+    return 90 + int(std::lround(80 * std::exp(-double(t) / (400 + i * 4)) * std::sin(t / 150.0)));
+  });
+  run("swing lid settling out of view", NONE, NONE, [&](uint64_t t, int i) {
+    return 260 + int(std::lround(200 * std::exp(-double(t) / (400 + i * 4)) * std::sin(t / 150.0)));
+  });
+  run("arm reaching in and out", NONE, NONE, [&](uint64_t t, int i) { return t < 2500u + i ? 60 + int(t / 60) : NOTHING; });
+  run("arm in the can for 4 to 8 seconds", NONE, NONE, [&](uint64_t t, int i) {
+    return t < 4000u + i * 20 ? inHand(t, 90) : NOTHING;
+  });
+  run("someone walking past", NONE, NONE, [&](uint64_t t, int) { return std::abs(int(t) - 1500) / 2 + 200; });
+  run("thrown away after holding, person stays", NONE, NONE, [&](uint64_t t, int i) {
+    return t < 7000 ? inHand(t + i * 97, 80) : inHand(t, 400);
+  });
+  run("wiping the can", NONE, NONE, [&](uint64_t t, int i) {
+    return t < 15000 ? 85 + int(70 * std::sin(t / (100.0 + i))) : NOTHING;
+  });
+  run("trash piled up to the sensor", NONE, NONE, [&](uint64_t, int i) { return 40 + i % 80; });
+  run("trash settling now and then", NONE, FEW, [&](uint64_t t, int i) { return 50 + int(t / 4000) * (3 + i % 25); });
+  run("dark or shiny, seen only now and then", NONE, NONE, [&](uint64_t t, int i) {
+    return (t / 33 + i) % 12 < 5 ? inHand(t, 80) : NOTHING;
+  });
+  // Not solved: hands busy close to the sensor for long enough look just like an item held up.
+  run("tying the bag for 20 seconds", ANY, ANY, [&](uint64_t t, int i) {
+    return t < 20000 ? 90 + int(20 * std::sin(t / (500.0 + i))) : NOTHING;
+  });
+}
+
 static void testWifiHelp() {
   using namespace wifi_help;
   CHECK(fromReason(15) == Trouble::Password && fromReason(202) == Trouble::Password);
@@ -279,10 +450,12 @@ int main(int argc, char **argv) {
   testCooldownRestartsWhileInView();
   testDifferentCodeIsAcceptedAtOnce();
   testPhoto();
+  testButton();
   testFlickerAndLostSensor();
   testRemembersOnlyRecentCodes();
   testCameraReads();
   testPhotoCountdown();
+  testAtTheCan();
   testWifiHelp();
   testSetupCode();
   std::printf("%d checks, %d failed\n", checks, failures);

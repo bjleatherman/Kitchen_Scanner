@@ -82,6 +82,13 @@ int postJson(const char *path, const JsonDocument &body, JsonDocument &reply) {
                  text.length(), &reply);
 }
 
+ScanGate::PhotoStart photoStartFor(const char *name) {
+  if (!strcmp(name, "shake")) return ScanGate::PhotoStart::Shake;
+  if (!strcmp(name, "hold")) return ScanGate::PhotoStart::Hold;
+  if (!strcmp(name, "button")) return ScanGate::PhotoStart::ButtonOnly;
+  return ScanGate::PhotoStart::Automatic;
+}
+
 void checkIn() {
   JsonDocument body, reply;
   body["firmware"] = firmware_version::FOR_SITE;
@@ -96,6 +103,7 @@ void checkIn() {
   s.gate.cooldownMs = (reply["cooldown_s"] | 10) * 1000;
   s.gate.presentMm = reply["present_mm"] | 120;
   s.gate.photoAfterMs = reply["photo_after_ms"] | 2000;
+  s.gate.photoStart = photoStartFor(reply["photo_start"] | "auto");
   s.sound = reply["sound"] | true;
   s.turnMs = reply["turn_ms"] | 5000;
   xQueueOverwrite(settingsBox, &s);

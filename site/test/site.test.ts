@@ -804,9 +804,9 @@ describe("scanners", () => {
   test("each scanner has its own settings, sent at its next check-in", async () => {
     const second = await Board.pairedTo(ann);
     const id = await env.DB.prepare("SELECT id FROM scanners WHERE token_hash = ?").bind(await sha256(board.token)).first("id");
-    await ann.post(`/scanners/${id}`, { name: "Garage", cooldown_s: "15", present_mm: "9999", photo_after_ms: "2500", turn_ms: "3000" });
-    expect(await (await board.checkIn()).json()).toEqual({ cooldown_s: 15, present_mm: 400, photo_after_ms: 2500, turn_ms: 3000, sound: false });
-    expect(await (await second.checkIn()).json()).toMatchObject({ cooldown_s: 10, sound: true });
+    await ann.post(`/scanners/${id}`, { name: "Garage", cooldown_s: "15", present_mm: "9999", photo_start: "shake", photo_after_ms: "2500", turn_ms: "3000" });
+    expect(await (await board.checkIn()).json()).toEqual({ cooldown_s: 15, present_mm: 400, photo_start: "shake", photo_after_ms: 2500, turn_ms: 3000, sound: false });
+    expect(await (await second.checkIn()).json()).toMatchObject({ cooldown_s: 10, photo_start: "auto", sound: true });
     expect(await ann.page("/settings")).toContain("Garage");
   });
 

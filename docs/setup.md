@@ -95,7 +95,7 @@ Amber lights and two low beeps mean it couldn't connect. Fix the details and sho
 
 **If it won't read the code,** choose **Type a code instead** on that page. Join the Wi-Fi network called **Kitchen Scanner** and fill in the page that opens. The scanner tries the Wi-Fi and the code while you wait, and says what to fix if either is wrong.
 
-To change the Wi-Fi or move the scanner to another account later, hold the BOOT button for 3 seconds. If the router stops accepting the saved password after a restart, the scanner opens setup by itself and says so on the page.
+To change the Wi-Fi or move the scanner to another account later, hold the BOOT button for 3 seconds, or hold the photo button on D2 for 3 to 10 seconds and let go. Holding the photo button for 10 seconds restarts the scanner instead. If the router stops accepting the saved password after a restart, the scanner opens setup by itself and says so on the page.
 
 To test against your computer instead of the live site, start the site with `npm run dev -- --ip 0.0.0.0`, then use your computer's address:
 
@@ -107,6 +107,7 @@ SITE_URL=http://192.168.1.20:8787 pio run -e local -t upload
 | --- | --- |
 | Scanner TX, RX | D1, D3 |
 | Distance sensor (VL53L4CX) SDA, SCL, GPIO | D4, D5, D0 |
+| Photo button, optional: one side to the pin, the other to GND | D2 |
 | Buzzer | D6 |
 | Light strip data | D7 |
 

@@ -112,4 +112,4 @@ If the light strip isn't connected, the board's own small light stands in for it
 
 To switch between the test and live sites, upload the other build, hold **BOOT** for 3 seconds, and pair again with a code from that site.
 
-The same barcode is ignored for 10 seconds, as usual. With the distance sensor, an item held close for 6 seconds without a readable barcode is sent as a photo, for you to sort out on the site.
+The same barcode is ignored for 10 seconds, as usual. With the distance sensor, an item held close for 6 seconds without a readable barcode is sent as a photo, for you to sort out on the site. The scanner's page can change [what starts a photo](photo-reading.md#when-the-barcode-cant-be-read).

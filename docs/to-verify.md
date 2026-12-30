@@ -59,6 +59,10 @@ Tested with pretend AI answers and simulated distance readings, never with a rea
 - [ ] An unreadable barcode arrives as a second photo, and the AI copies its digits correctly. Count how often it's wrong.
 - [ ] The scanner's photos are sharp and bright enough for small print.
 - [ ] 5 seconds is enough to turn a package around, and "held still" doesn't fire too early.
+- [ ] The photo button on D2 works: a press takes a photo, 3 to 10 seconds opens setup, 10 seconds restarts.
+- [ ] Three shakes are noticed every time, and never by accident. Tune `shake_check.cpp`.
+- [ ] A hand moves more than 4 mm in 2 seconds and an open lid less, for "When it's held in a hand". `camera-bench` prints the movement. Tune `hand_check.h`.
+- [ ] Each case in [the table](photo-reading.md#when-the-barcode-cant-be-read), on the real can.
 - [ ] A scanner-module build has room in memory for its larger photos (1600 x 1200).
 
 ## Known gaps
