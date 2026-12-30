@@ -192,8 +192,10 @@ for n in ("+5V", "+3V3", "+2V8", "+1V5", "GND", "PWR_FLAG"):
     load("power", n)
 load("Device", "R"); load("Device", "C"); load("Device", "L"); load("Device", "Polyfuse"); load("Device", "LED")
 load("Device", "D"); load("Device", "Buzzer")
-load("Switch", "SW_Push", footprint="Button_Switch_SMD:SW_Push_1P1T_XKB_TS-1187A")
+load("Switch", "SW_Push", footprint="Button_Switch_SMD:SW_SPST_PTS645Sx43SMTR92")
 load("Connector_Generic", "Conn_01x24", "Camera_FPC_24")
+load("Connector_Generic_MountingPin", "Conn_01x02_MountingPin"); load("Connector_Generic_MountingPin", "Conn_01x03_MountingPin")
+load("Device", "D_Zener")
 load("Connector_Generic", "Conn_01x06"); load("Connector_Generic", "Conn_01x08")
 load("Connector", "TestPoint", footprint="TestPoint:TestPoint_Pad_D1.5mm"); load("Mechanical", "MountingHole", footprint="MountingHole:MountingHole_3.2mm_M3")
 load("RF_Module", "ESP32-S3-WROOM-1")
@@ -275,10 +277,10 @@ for name, y, net, lcsc, mpn, ref in (("ME6211C28M5", 33.02, "+2V8", "C53099", "M
 box(327.66, 12.7, 407.67, 96.52, "4  Reset, setup button, status light")
 a = R(347.98, 33.02, "10k"); power(a["1"], "+3V3"); wire(a["2"], (347.98, 41.91)); stub((347.98, 41.91), "EN", "l")
 c = C(347.98, 48.26, "1uF", None); wire((347.98, 41.91), c["1"])
-s = place("SW_Push", "SW1", 361.95, 41.91, "RESET", lcsc="C318884", mpn="TS-1187A-B-A-B", ref_at=(358.14, 35.56), val_at=(358.14, 45.72))
+s = place("SW_Push", "SW1", 361.95, 41.91, "RESET", lcsc="C381044", mpn="TS-1102S-C-G-B", ref_at=(358.14, 35.56), val_at=(358.14, 45.72))
 wire((347.98, 41.91), s["1"]); wire(s["2"], (367.03, 52.07)); power((367.03, 52.07), "GND")
 a = R(347.98, 68.58, "10k"); power(a["1"], "+3V3"); wire(a["2"], (347.98, 77.47)); stub((347.98, 77.47), "BOOT", "l")
-s = place("SW_Push", "SW2", 361.95, 77.47, "SETUP / BOOT", lcsc="C318884", mpn="TS-1187A-B-A-B", ref_at=(358.14, 71.12), val_at=(354.33, 81.28))
+s = place("SW_Push", "SW2", 361.95, 77.47, "SETUP / BOOT", lcsc="C381044", mpn="TS-1102S-C-G-B", ref_at=(358.14, 71.12), val_at=(354.33, 81.28))
 wire((347.98, 77.47), s["1"]); wire(s["2"], (367.03, 83.82)); power((367.03, 83.82), "GND")
 a = R(389.89, 36.83, "1k"); power(a["1"], "+3V3")
 d = place("LED", "D1", 389.89, 48.26, "Green", 90, "C2297", "KT-0805G", "LED_SMD:LED_0805_2012Metric", ref_at=(394.97, 46.355), val_at=(394.97, 48.895))
@@ -287,7 +289,7 @@ top, bot = sorted(d.values(), key=lambda p: p[1]); wire(a["2"], top); wire(bot, 
 # ---------------------------------------------------------------- 5 ESP32-S3
 box(12.7, 99.06, 172.72, 187.96, "5  ESP32-S3 with Wi-Fi: 16 MB flash, 8 MB PSRAM")
 u = place("ESP32-S3-WROOM-1", "U5", 78.74, 144.78, "ESP32-S3-WROOM-1-N16R8", lcsc="C2913202", mpn="ESP32-S3-WROOM-1-N16R8", ref_at=(83.82, 116.205), val_at=(90.17, 116.205))
-gpio = {27: "BOOT", 39: "DIST_INT", 38: "SCAN_TX", 4: "SCAN_RX", 5: "I2C_SDA", 6: "I2C_SCL", 7: "IO7", 12: "IO8", 17: "IO9",
+gpio = {27: "BOOT", 15: "PHOTO", 39: "DIST_INT", 38: "SCAN_TX", 4: "SCAN_RX", 5: "I2C_SDA", 6: "I2C_SCL", 7: "TOUCH", 12: "IO8", 17: "IO9",
         18: "CAM_XCLK", 19: "CAM_Y8", 20: "CAM_Y7", 21: "CAM_PCLK", 22: "CAM_Y6", 8: "CAM_Y2", 9: "CAM_Y5", 3: "EN",
         10: "CAM_Y3", 11: "CAM_Y4", 13: "USB_DM", 14: "USB_DP", 23: "STATUS_LED", 31: "CAM_VSYNC", 32: "CAM_SCL", 33: "CAM_SDA",
         34: "FLOOD", 35: "BUZZER", 24: "CAM_HREF", 25: "CAM_Y9", 36: "LIGHTS", 37: "UART_LOG"}
@@ -301,7 +303,7 @@ for pin, (px, *_r) in symbols["ESP32-S3-WROOM-1"][1].items():
 power(u["2"], "+3V3"); power(u["1"], "GND")
 C(120.65, 119.38, "22uF", "+3V3"); C(135.89, 119.38, "100nF", "+3V3")
 tp = place("TestPoint", "TP1", 160.02, 118.11, "boot log", in_bom=False); wire(tp["1"], (160.02, 123.19)); stub((160.02, 123.19), "UART_LOG", "l", 2.54)
-text(113.03, 134.62, "Pins match the XIAO ESP32-S3 Sense, so the firmware\nneeds one change: PIN_BUZZER moves from 43 to 42.\n43 carries the chip's own boot messages, which would\nhold the louder buzzer's coil on while flashing.\n\nIO35 to IO37 are used inside the module by the PSRAM.\nIO3, IO45 and IO46 set boot options, so stay unconnected.\nKeep copper out from under the antenna end.", 1.27)
+text(113.03, 134.62, "Pins match the XIAO ESP32-S3 Sense, so the firmware\nneeds one change: PIN_BUZZER moves from 43 to 42.\n43 carries the chip's own boot messages, which would\nhold the louder buzzer's coil on while flashing.\n\nIO35 to IO37 are used inside the module by the PSRAM.\nIO45 and IO46 set boot options, so stay unconnected.\nIO3 only picks a debug port, and only after a fuse is\nburned, so the photo button can use it (D2 on the XIAO).\nThe touch pad is on IO7 (D8), which can sense touch.\nKeep copper out from under the antenna end.", 1.27)
 
 # ---------------------------------------------------------------- 6 camera
 box(175.26, 99.06, 293.37, 187.96, "6  Camera connector: OV3660 or OV5640, 24-pin ribbon")
@@ -393,12 +395,45 @@ for i, (m, e) in enumerate((("MOD_RX", "SCAN_RX"), ("MOD_TX", "SCAN_TX"))):
     a = R(325.12, 229.87 + i * 10.16, "1k", 90); lo, hi = sorted(a.values()); stub(lo, m, "l", 1.27); stub(hi, e, "r", 1.27)
 j = place("Conn_01x08", "J4", 383.54, 215.9, "Expansion", fp="Connector_PinHeader_2.54mm:PinHeader_1x08_P2.54mm_Vertical", ref_at=(381, 204.47), val_at=(386.08, 204.47), dnp=True)
 wire(j["1"], (360.68, 208.28)); power((360.68, 208.28), "+5V"); wire(j["2"], (353.06, 210.82), (353.06, 208.28)); power((353.06, 208.28), "+3V3")
-for pin, net in (("3", "I2C_SDA"), ("4", "I2C_SCL"), ("5", "IO7"), ("6", "IO8"), ("7", "IO9")):
+for pin, net in (("3", "I2C_SDA"), ("4", "I2C_SCL"), ("6", "IO8"), ("7", "IO9")):
     stub(j[pin], net, "l", 5.08)
+nc(j["5"])
 wire(j["8"], (373.38, 226.06)); power((373.38, 226.06), "GND")
 text(345.44, 234.95, "Plain holes, nothing fitted at the factory.\nModule pin order: GND, RX, TX, 3.3 V, NC, NC.", 1.27)
 for i in range(4):
     place("MountingHole", f"H{i + 1}", 347.98 + i * 15.24, 245.11, "M3", in_bom=False, ref_at=(350.52 + i * 15.24, 243.84), val_at=(350.52 + i * 15.24, 246.38))
+
+# ---------------------------------------------------------------- 11 plugs for the button and the touch pad
+# Last, so the other parts keep their numbers
+box(12.7, 287.02, 287.02, 330.2, "11  Plugs for a photo button and a touch pad, both off the board")
+y = 311.15
+
+
+def esd(ref, x):
+    d = place("D_Zener", ref, x, y + 7.62, "ESD9L5.0", 270, "C82326", "ESD9L5.0ST5G", "Diode_SMD:D_SOD-923", ref_at=(x + 5.08, y + 5.08), val_at=(x + 7.62, y + 11.43))
+    wire((x, y), d["1"]); power(d["2"], "GND")
+
+
+a = R(38.1, y - 8.89, "10k"); power(a["1"], "+3V3"); wire(a["2"], (38.1, y)); stub((38.1, y), "PHOTO", "l", 2.54)
+c = C(50.8, y + 7.62, "100nF", None); wire((50.8, y), c["1"])
+a = R(62.23, y, "1k", 90); lo, hi = sorted(a.values()); wire((38.1, y), (50.8, y), lo)
+esd("D13", 73.66)
+j = place("Conn_01x02_MountingPin", "J5", 101.6, y, "Photo button", lcsc="C295747", mpn="S2B-PH-SM4-TB(LF)(SN)", fp="Connector_JST:JST_PH_S2B-PH-SM4-TB_1x02-1MP_P2.00mm_Horizontal", ref_at=(105.41, y), val_at=(105.41, y + 2.54))
+wire(hi, (73.66, y), j["1"]); label((86.36, y), "BTN"); wire(j["2"], (93.98, y + 2.54), (93.98, y + 7.62)); power((93.98, y + 7.62), "GND")
+wire(j["MP"], (j["MP"][0], y + 8.89)); power((j["MP"][0], y + 8.89), "GND")
+
+a = R(165.1, y, "1k", 90); lo, hi = sorted(a.values()); stub(lo, "TOUCH", "l", 5.08)
+esd("D14", 177.8)
+j = place("Conn_01x03_MountingPin", "J6", 232.41, y - 2.54, "Touch pad", lcsc="C265101", mpn="S3B-PH-SM4-TB(LF)(SN)", fp="Connector_JST:JST_PH_S3B-PH-SM4-TB_1x03-1MP_P2.00mm_Horizontal", ref_at=(236.22, y - 2.54), val_at=(236.22, y))
+# pin 1 GND, pin 2 3.3 V, pin 3 signal
+wire(hi, (177.8, y), j["3"]); label((195.58, y), "PAD")
+wire(j["1"], (223.52, j["1"][1]), (223.52, y + 7.62)); power((223.52, y + 7.62), "GND")
+num["R"] += 1
+b = place("R", f"R{num['R']}", 207.01, y - 2.54, "100R", 90, *P["100R"][:2], "Resistor_SMD:R_0603_1608Metric", ref_at=(207.01, y - 8.13), val_at=(207.01, y - 5.59)); lo, hi = sorted(b.values()); wire(hi, j["2"]); wire(lo, (199.39, y - 2.54)); power((199.39, y - 2.54), "+3V3")
+c = C(213.36, y + 7.62, "100nF", None); wire((213.36, y - 2.54), c["1"])
+wire(j["MP"], (j["MP"][0], y + 8.89)); power((j["MP"][0], y + 8.89), "GND")
+text(114.3, 321.31, "Button: closes to GND,\npressed reads low.", 1.27)
+text(243.84, 314.96, "Pins: GND, 3.3 V, signal.\nFits a ready-made touch\nmodule on all three, or a\nbare metal pad on the\nsignal pin alone.", 1.27)
 
 # ---------------------------------------------------------------- write it
 cuts = set(points) | {p for w in wires for p in w}
@@ -416,8 +451,8 @@ for p, n in ends.items():
 
 lib = "\n".join(re.sub(rf'^\(symbol "{re.escape(n)}"', f'(symbol "{NAME}:{n}"', symbols[n][0]) for n in sorted(used))
 (OUT / f"{NAME}.kicad_sch").write_text(
-    f'(kicad_sch (version 20250114) (generator "eeschema") (generator_version "9.0") (uuid "{ROOT}") (paper "A3")\n'
-    f'(title_block (title "Kitchen Scanner, all-in-one board") (date "2026-12-29") (rev "0.1 draft") (company "Not built or tested yet") (comment 1 "ESP32-S3, camera, distance sensor, lights and buzzer on one board"))\n'
+    f'(kicad_sch (version 20250114) (generator "eeschema") (generator_version "9.0") (uuid "{ROOT}") (paper "User" 420 343)\n'
+    f'(title_block (title "Kitchen Scanner, all-in-one board") (date "2026-12-30") (rev "0.2 draft") (company "Not built or tested yet") (comment 1 "ESP32-S3, camera, distance sensor, lights, buzzer and plugs on one board"))\n'
     f'(lib_symbols\n{lib}\n)\n' + "\n".join(items) + '\n(sheet_instances (path "/" (page "1")))\n(embedded_fonts no))\n')
 (OUT / f"{NAME}.kicad_sym").write_text('(kicad_symbol_lib (version 20241209) (generator "kicad_symbol_editor") (generator_version "9.0")\n' + "\n".join(symbols[n][0] for n in sorted(used)) + "\n)\n")
 
