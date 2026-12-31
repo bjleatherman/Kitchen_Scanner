@@ -8,9 +8,9 @@ import type { App, Ctx, Env } from "./env";
 const isLocal = (env: Env) => new URL(env.SITE_URL).hostname === "localhost";
 /** Both settings would have to be wrong for this to be on in production. */
 export const devLogin = (env: Env) => env.DEV_LOGIN === "true" && isLocal(env);
-/** The test site is on a public address, so it only lets in the people on its list. */
+/** A site with a list of people lets in only them. The test site always needs one. */
 export function mayUse(env: Env, email: string): boolean {
-  if (env.PRIVATE_SITE !== "true" || devLogin(env)) return true;
+  if ((env.PRIVATE_SITE !== "true" && env.ALLOWED_EMAILS === undefined) || devLogin(env)) return true;
   return email !== "" && (env.ALLOWED_EMAILS ?? "").toLowerCase().split(/[\s,;]+/).includes(email.toLowerCase());
 }
 export const googleReady = (env: Env) => Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);

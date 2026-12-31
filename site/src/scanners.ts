@@ -34,6 +34,17 @@ export interface Scanner {
   queue_length: number | null;
 }
 
+/** Scanners check in every 5 minutes, so this allows for one missed check-in. */
+export const ONLINE_FOR = 12 * MINUTE;
+export const isOnline = (s: Scanner) => s.last_seen !== null && Date.now() - s.last_seen < ONLINE_FOR;
+
+/** Any request shows that a scanner is online, not just a check-in. */
+export async function noteSeen(env: Env, s: Scanner) {
+  const now = Date.now();
+  if (s.last_seen !== null && now - s.last_seen < MINUTE) return;
+  await env.DB.prepare("UPDATE scanners SET last_seen = ? WHERE id = ?").bind(now, s.id).run();
+}
+
 const COLUMNS = "id, household_id, name, settings, last_seen, firmware, rssi, queue_length";
 type Row = Omit<Scanner, "settings"> & { settings: string };
 const fromRow = (r: Row): Scanner => ({
@@ -88,6 +99,14 @@ export const PAIRING_MINUTES = 15;
 // No 0, O, 1, I or L, which are easy to mix up when typing.
 const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
+/** Each scanner has its own rate limit, so this also limits what a household can send. */
+const MAX_SCANNERS = 10;
+
+export async function canAddScanner(env: Env, household: string): Promise<boolean> {
+  const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM scanners WHERE household_id = ?").bind(household).first<number>("n");
+  return (n ?? 0) < MAX_SCANNERS;
+}
+
 const tidy = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 /** An 8-character code, shown as ABCD-EFGH. */
@@ -111,7 +130,7 @@ export async function pair(env: Env, code: string): Promise<string | null> {
   )
     .bind(await sha256(tidy(code)), Date.now())
     .first<{ household_id: string }>();
-  if (!used) return null;
+  if (!used || !(await canAddScanner(env, used.household_id))) return null;
   const token = newToken();
   await env.DB.prepare("INSERT INTO scanners (id, household_id, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)")
     .bind(newId(), used.household_id, "Kitchen scanner", await sha256(token), Date.now())

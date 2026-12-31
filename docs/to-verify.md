@@ -14,6 +14,7 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] Stock on the list matches Kroger's app for a few items: in stock, out of stock, and not available for pickup. Kroger's documentation contradicts itself on whether a lookup by product ID also looks at the store. If everything says "Stock unknown", it doesn't, and `productsAtStore` has to ask for one product at a time (`/products/{id}`).
 - [ ] An item with "Not sold at your store" really isn't sold there. The site says this when Kroger returns nothing for it.
 - [ ] With delivery chosen on the store page, an added item is in the cart for delivery.
+- [ ] When Kroger has no match for a name, it returns nothing. If it returns loosely related products instead, the site takes them for matches and never says "similar" (`searchOrSimilar` in `site/src/similar.ts`).
 - [ ] Kroger's terms allow saving product names and sizes.
 
 ## Google sign-in
@@ -24,6 +25,10 @@ The code follows third-party copies of Kroger's documentation.
 ## Backup databases
 
 - [ ] Open Food Facts and UPCitemdb accept requests from Cloudflare, which shares its addresses between customers.
+
+- [ ] Their pictures show the right package for about 20 real items that Kroger doesn't know. The site shows Kroger's picture first, then your own, then theirs.
+- [ ] Kroger's terms allow showing its pictures and keeping their addresses.
+- [ ] Adding a picture works from an iPhone and an Android phone.
 
 ## Hardware
 
@@ -51,6 +56,7 @@ Tested with pretend AI answers and simulated distance readings, never with a rea
 
 - [ ] Gemma 4 on Cloudflare accepts the photo and answers in the asked format. Try it on the test site: **Simulate**, **Compare photo readers**.
 - [ ] Which model reads real packages best, above all the size and flavor.
+- [ ] An unreadable barcode arrives as a second photo, and the AI copies its digits correctly. Count how often it's wrong.
 - [ ] The scanner's photos are sharp and bright enough for small print.
 - [ ] 5 seconds is enough to turn a package around, and "held still" doesn't fire too early.
 - [ ] A scanner-module build has room in memory for its larger photos (1600 x 1200).

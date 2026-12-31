@@ -154,7 +154,40 @@ async function getList<T>(
 
 async function searchProducts(env: Env, params: Record<string, string>, timeoutMs?: number): Promise<KrogerProduct[]> {
   const found = await getList<RawProduct>(env, "products", params, "product search", timeoutMs);
-  return found.map(toProduct).filter((p) => p !== null);
+  const products = found.map(toProduct).filter((p) => p !== null);
+  await remember(env, products);
+  return products;
+}
+
+/** Keeps the size and picture of each product, to show wherever it is bought. */
+async function remember(env: Env, products: Pick<KrogerProduct, "id" | "size" | "imageUrl">[]): Promise<void> {
+  if (!products.length) return;
+  await env.DB.batch(
+    products.map((p) =>
+      env.DB.prepare(
+        `INSERT INTO kroger_products (product_id, size, image_url) VALUES (?, ?, ?)
+         ON CONFLICT DO UPDATE SET size = COALESCE(excluded.size, size), image_url = COALESCE(excluded.image_url, image_url)
+         WHERE excluded.size IS NOT size OR excluded.image_url IS NOT image_url`,
+      ).bind(p.id, p.size, p.imageUrl),
+    ),
+  ).catch((e) => console.error("Remembering Kroger's products failed", e));
+}
+
+/** Asks about products that were picked before their pictures were kept. */
+export async function fillInProducts(env: Env): Promise<void> {
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT product_id FROM store_products p WHERE store = 'kroger'
+       AND NOT EXISTS (SELECT 1 FROM kroger_products k WHERE k.product_id = p.product_id) LIMIT 10`,
+  ).all<{ product_id: string }>();
+  const ids = results.map((r) => r.product_id);
+  if (!ids.length || !krogerConfigured(env)) return;
+  try {
+    const found = await searchProducts(env, { "filter.productId": ids.join(",") });
+    // Those that Kroger no longer sells are noted too, so that they aren't asked about again.
+    await remember(env, ids.filter((id) => !found.some((p) => p.id === id)).map((id) => ({ id, size: null, imageUrl: null })));
+  } catch (e) {
+    if (!(e instanceof KrogerUnavailable)) throw e;
+  }
 }
 
 /** Returns the product only when Kroger's ID is exactly the one asked for. */
@@ -220,7 +253,7 @@ export function authorizeUrl(env: Env, state: string): string {
   })}`;
 }
 
-export async function finishSignIn(env: Env, household: string, code: string): Promise<void> {
+export async function finishSignIn(env: Env, household: string, userId: string, code: string): Promise<void> {
   const t = await requestToken(env, {
     grant_type: "authorization_code",
     code,
@@ -230,8 +263,8 @@ export async function finishSignIn(env: Env, household: string, code: string): P
   const now = Date.now();
   await env.DB.prepare(
     `INSERT OR REPLACE INTO kroger_auth
-       (household_id, access_token, refresh_token, expires_at, needs_reconnect, connected_at)
-     VALUES (?, ?, ?, ?, 0, ?)`,
+       (household_id, access_token, refresh_token, expires_at, needs_reconnect, connected_at, added_by)
+     VALUES (?, ?, ?, ?, 0, ?, ?)`,
   )
     .bind(
       household,
@@ -239,6 +272,7 @@ export async function finishSignIn(env: Env, household: string, code: string): P
       await encrypt(env, household, t.refresh_token),
       now + t.expires_in * 1000,
       now,
+      userId,
     )
     .run();
 }
@@ -347,8 +381,8 @@ export async function addToCart(
       rejected = token;
       continue;
     }
-    if (res.status >= 500) return { status: "check_cart", detail: `Kroger error ${res.status}` };
-    return { status: "failed", detail: `Kroger refused the item (${res.status})` };
+    if (res.status >= 500) return { status: "check_cart", detail: `Kroger had a problem (error ${res.status})` };
+    return { status: "failed", detail: `Kroger didn't accept it (error ${res.status})` };
   }
   return { status: "failed", detail: "Kroger refused the sign-in" };
 }

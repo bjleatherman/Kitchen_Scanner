@@ -8,6 +8,14 @@
 
 With a distance sensor, the photo comes early once the package has been turned and is held still. Taking the package away for 2.5 seconds, or scanning something else, cancels it. The time is a setting on the scanner's page. Logic: `firmware/lib/core/src/photo_countdown.h`.
 
+## When the barcode can't be read
+
+The scanner also sends the picture in which it couldn't read the barcode, so the site shows two photos. The AI gets both, and copies the digits printed under the barcode as a second try.
+
+An AI can misread a digit, and about 1 wrong number in 10 still passes the barcode's built-in check. So the number never does anything by itself. The site looks up what it belongs to and shows that next to the pictures. Once you tap **It's right, use it**, it's treated like a normal scan. If you correct the digits, the site shows what the new number is before using it.
+
+If the package is taken away before the second photo, only the picture of the barcode is sent.
+
 ## Choosing the AI
 
 In the site's **Settings**, open **Photo reading**. Pick the first choice and a backup, which is used when the first one fails or sees no product. The choice belongs to your household and applies from the next photo.
@@ -20,7 +28,7 @@ In the site's **Settings**, open **Photo reading**. Pick the first choice and a 
 | Claude Sonnet 5.6 | Anthropic | API key | $7 |
 | Claude Opus 5.6 | Anthropic | API key | $15 |
 
-The costs are estimates from list prices on 2026-12-29. Cloudflare gives every account 10,000 units a day, which is roughly 300 photos with Gemma 4 or 30 with Qwen 3.8. On the free plan, reading stops for the day after that.
+The costs are estimates from list prices on 2026-12-29, for one photo each. With a second photo of the barcode, expect up to twice as much. Cloudflare gives every account 10,000 units a day, which is roughly 300 photos with Gemma 4 or 30 with Qwen 3.8. On the free plan, reading stops for the day after that.
 
 To compare them on a real photo, open **Simulate** on the test site, then **Compare photo readers**.
 
@@ -43,5 +51,5 @@ The instructions and the list of details are in `site/src/photo-reader/prompt.ts
 - A failed photo is tried 3 times, about 5 minutes apart. The item's page says why it failed, and **Read the photo again** tries at once.
 - Every failure is also in the Worker's logs in Cloudflare's dashboard, as `could not read a photo`.
 - Text on a package can't give the AI instructions that matter: its answer is only ever used as short, plain text in a form that a person checks.
-- The photo goes to the company that runs the model. It is deleted from the site once the item is dealt with, or after 30 days.
+- The photo goes to the company that runs the model. It is deleted from the site once the item is dealt with, or after 30 days. If the item has no other picture, the photo of the front is kept as its picture, which only your household can see and you can remove.
 - `npm run dev` runs without a Cloudflare login, so Cloudflare's models don't answer there. Claude's do, with a key added in Settings.

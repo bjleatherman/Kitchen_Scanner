@@ -44,6 +44,14 @@ The address `grocery-scanner.app` is already set in `wrangler.jsonc`. To use ano
 
 While the Google app is in **Testing**, only the test users you list can sign in. To let anyone sign up, publish it from its **Audience** page.
 
+To let in only certain people, whatever Google's setting is, give the site a list of their Google addresses, separated by commas:
+
+```sh
+npx wrangler secret put ALLOWED_EMAILS
+```
+
+Anyone you invite to your household has to be on it too. Run the command again to replace the whole list. To open the site to everyone, remove it with `npx wrangler secret delete ALLOWED_EMAILS`.
+
 ## 4. Connect Kroger
 
 1. In your Kroger developer app, use the Production environment and the `product.compact` and `cart.basic:write` scopes.
