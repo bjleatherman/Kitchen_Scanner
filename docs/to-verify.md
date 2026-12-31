@@ -34,14 +34,17 @@ The code follows third-party copies of Kroger's documentation.
 
 - [ ] The scanner's TX pin is 3.3 V.
 - [ ] The scanner reads at 4 to 10 cm, and how fast. Try a can, a glossy bag and a small box.
-- [ ] Set the scanner to start when its view changes, using the codes in its manual.
+- [ ] The monitor says `Scanner module found.`, which needs both of its data wires.
+- [ ] The scanner's light, which is on all the time in continuous mode, doesn't bother anyone. Its manual has a "Sense mode" code that starts it when the light in view changes.
+- [ ] The OV5640 camera says `Autofocus is on`, its photos aren't mirrored or upside down, and it stays cool enough to touch with its heat sink on.
+- [ ] The scanner module and the camera don't add the same item twice.
 - [ ] `present_mm` (120) suits the real mounting, and nothing in the can sets it off.
 - [ ] The distance sensor gives good readings very close up and on shiny packages. An untrusted reading counts as nothing there.
 - [ ] Photos are sharp at that distance.
 - [ ] Setup mode: the page opens by itself on iPhone and Android, and pairing works.
 - [ ] Light colors and beep tones suit the kitchen.
 
-## Reading barcodes with the camera (temporary)
+## Reading barcodes with the camera
 
 The `camera` builds pass on drawn pictures and in an emulator, never on a real board.
 

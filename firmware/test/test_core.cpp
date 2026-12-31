@@ -9,10 +9,12 @@
 #include "barcode.h"
 #include "button_press.h"
 #include "camera_reads.h"
+#include "module_text.h"
 #include "photo_countdown.h"
 #include "scan_gate.h"
 #include "setup_code.h"
 #include "shake_check.h"
+#include "two_readers.h"
 #include "wifi_help.h"
 
 static int checks = 0, failures = 0;
@@ -443,6 +445,52 @@ static void testSetupCode() {
   CHECK(!parseSetupCode("KS1:ABCDEFGH:" + std::string(33, 'a') + ":x", c));
 }
 
+static void testModuleText() {
+  ModuleText module;
+  std::string text;
+  uint64_t now = 1000;
+  const auto send = [&](const std::string &bytes) {
+    bool whole = false;
+    for (const char c : bytes) {
+      module.add(++now, static_cast<uint8_t>(c));
+      if (module.take(now, text)) whole = true;
+    }
+    return whole;
+  };
+  CHECK(send("036000291452\r") && text == "036000291452");
+  CHECK(!send("\n"));  // the rest of the line ending
+  // Some modules send no line ending. A pause ends the read.
+  CHECK(!send("036000291452"));
+  CHECK(!module.take(now + 5, text));
+  CHECK(module.take(now + 40, text) && text == "036000291452");
+  // An answer to a command isn't a read, even though 33 and 31 are the characters 3 and 1.
+  now += 100;
+  const std::string answer("\x02\x00\x00\x01\x00\x33\x31", 7);
+  CHECK(!send(answer) && module.answered() && !module.answered());
+  CHECK(!module.take(now + 40, text));
+  CHECK(!send(answer) && send("96385074\r") && text == "96385074" && module.answered());
+  // One that breaks off doesn't swallow the next read.
+  CHECK(!send(answer.substr(0, 4)));
+  module.take(now + 40, text);
+  now += 40;
+  CHECK(send("96385074\r") && text == "96385074" && !module.answered());
+}
+
+static void testTwoReaders() {
+  TwoReaders readers;
+  CHECK(readers.cameraCounts(1000, "A"));  // no module, or it can't read this one
+  CHECK(readers.isNew("A"));
+  readers.moduleRead(2000, "A");
+  CHECK(!readers.isNew("A") && readers.isNew("B"));
+  CHECK(!readers.cameraCounts(2500, "A"));
+  CHECK(!readers.cameraCounts(9000, "B"));  // the module has already read this item
+  readers.moduleRead(9000, "A");
+  readers.nothingClose();
+  CHECK(!readers.cameraCounts(10000, "A"));  // from a picture of the last item
+  CHECK(readers.cameraCounts(10000, "B"));
+  CHECK(readers.cameraCounts(15000, "A"));
+}
+
 int main(int argc, char **argv) {
   testBarcodes(argc > 1 ? argv[1] : "../shared/barcode-vectors.tsv");
   testDropsReadsWithNoItem();
@@ -454,6 +502,8 @@ int main(int argc, char **argv) {
   testFlickerAndLostSensor();
   testRemembersOnlyRecentCodes();
   testCameraReads();
+  testModuleText();
+  testTwoReaders();
   testPhotoCountdown();
   testAtTheCan();
   testWifiHelp();
