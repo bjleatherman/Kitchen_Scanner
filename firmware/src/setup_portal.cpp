@@ -89,7 +89,7 @@ Trouble join() {
   return last;
 }
 
-// Looks for the site's setup QR code, with whatever this build reads barcodes with.
+// Looks for the site's setup QR code, with everything this build reads barcodes with.
 #ifdef CAMERA_READER
 bool cameraWorks = false;
 void startLooking() {
@@ -98,7 +98,7 @@ void startLooking() {
 void stopLooking() {
   if (cameraWorks) camera_reader::stop();
 }
-bool nextQr(std::string &text) { return cameraWorks && camera_reader::nextSetup(text); }
+bool nextQr(std::string &text) { return scanner::read(text) || (cameraWorks && camera_reader::nextSetup(text)); }
 #else
 void startLooking() {}
 void stopLooking() {}
@@ -263,9 +263,8 @@ void run(const std::string &why) {
   server.begin();
 #ifdef CAMERA_READER
   cameraWorks = camera::begin();
-#else
-  scanner::begin();
 #endif
+  scanner::begin();
   startLooking();
 
   Step shown = Step::Form;

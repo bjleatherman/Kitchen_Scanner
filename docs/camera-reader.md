@@ -1,6 +1,6 @@
 # Read barcodes with the camera
 
-A stopgap until the scanner module arrives. It needs only the XIAO ESP32-S3 Sense with its camera and antenna attached. The distance sensor, light strip and buzzer are used if they're connected, on the pins in [the setup guide](setup.md#5-a-scanner).
+The camera reads barcodes by itself until there's a scanner module, and backs the module up after that. It needs only the XIAO ESP32-S3 Sense with its camera and antenna attached. The distance sensor, light strip and buzzer are used if they're connected, on the pins in [the setup guide](setup.md#5-a-scanner).
 
 It reads:
 
@@ -11,6 +11,8 @@ It reads:
 QR codes with no product number in them, such as links to a website, are ignored.
 
 It is slower and fussier than the module will be.
+
+**With the scanner module connected**, the same builds read with both. Once the module has read an item, the camera's reads of that item are ignored, so it isn't added twice. The camera still reads what the module can't. The lights stop blinking for each picture, and the automatic photo comes after 4 seconds instead of 6. The monitor says which one made each read. If the module is unplugged or stops answering, the camera carries on alone.
 
 **With the VL53L4CX distance sensor connected**, only an item held close counts, as in the finished scanner. The usual limit is 12 cm, which may be nearer than the camera can focus. If so, raise it under the scanner's settings on the site.
 

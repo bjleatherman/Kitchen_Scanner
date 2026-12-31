@@ -20,6 +20,7 @@
 #include "scanner.h"
 #include "setup_portal.h"
 #include "shake_check.h"
+#include "two_readers.h"
 #include "uploader.h"
 
 // The distance sensor's driver needs more than the usual 8 KB.
@@ -27,13 +28,16 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 #ifdef CAMERA_READER
 constexpr uint32_t CAMERA_PHOTO_AFTER_MS = 6000;
+// Shorter with the scanner module, but still long enough for the camera to try what the module can't read.
+constexpr uint32_t MODULE_PHOTO_AFTER_MS = 4000;
+static uint32_t photoWait() { return scanner::connected() ? MODULE_PHOTO_AFTER_MS : CAMERA_PHOTO_AFTER_MS; }
 
-// Shows when to hold still: a blink as each picture is taken, and lights that fill up until the
+// Shows when to hold still: a blink as each picture is taken, unless the scanner module does the reading, and lights that fill up until the
 // photo that is sent when nothing reads.
 static void showProgress(const ScanGate &gate, uint64_t now, bool tick) {
   static uint32_t taken = 0;
   const uint32_t latest = camera_reader::status().taken;
-  if (latest != taken && gate.itemPresent() && !gate.leftThere(now)) feedback::pictureTaken(tick);
+  if (latest != taken && !scanner::connected() && gate.itemPresent() && !gate.leftThere(now)) feedback::pictureTaken(tick);
   taken = latest;
   const int progress = gate.photoProgress(now);
   feedback::setCountdown(progress < 0 ? 0 : min(LIGHT_COUNT, progress * (LIGHT_COUNT + 1) / 100));
@@ -95,10 +99,7 @@ void setup() {
     working = false;
   }
   hasDistance = distance::begin();
-  ScanGate::Config usual;
-  usual.presentMm = CLOSE_MM;
-  usual.photoAfterMs = CAMERA_PHOTO_AFTER_MS;
-  gate.configure(usual);
+  scanner::begin();
   preview::begin();
 }
 
@@ -118,7 +119,21 @@ void loop() {
     static CameraReads reads;
     if (reads.trust(millis(), lastRead, read.sure)) timer.report();
   }
+  std::string raw;
+  if (scanner::read(raw)) {
+    const std::string gtin = parseBarcode(raw);
+    Serial.printf("%8lu ms  SCANNER MODULE READ %s\n", millis(), gtin.empty() ? "something that isn't a product barcode" : gtin.c_str());
+    if (!gtin.empty()) {
+      lastRead = gtin;
+      gate.onCode(millis(), gtin);
+      feedback::show(feedback::Event::CodeRead);
+    }
+  }
   static int mm = ScanGate::NOTHING;
+  static ScanGate::Config usual;
+  usual.presentMm = CLOSE_MM;
+  usual.photoAfterMs = photoWait();  // the scanner module can turn up, or go quiet, at any time
+  gate.configure(usual);
   if (hasDistance && distance::read(mm)) gate.onDistance(millis(), mm);
   gate.tick(millis());
   if (working && gate.photoDue(millis())) {
@@ -136,6 +151,7 @@ void loop() {
       Serial.print(*camera::problem() ? camera::problem()
                                       : "The camera works, but there is not enough memory to read barcodes.\n");
     }
+    Serial.println(scanner::connected() ? "         scanner module: connected" : "         no scanner module");
     if (!hasDistance) {
       Serial.println("         no distance sensor");
     } else if (mm == ScanGate::NOTHING) {
@@ -200,7 +216,9 @@ constexpr uint64_t NO_SHAKES_AFTER_READ_MS = 3000;  // moving a scanned item awa
 
 #ifdef CAMERA_READER
 static CameraReads cameraReads;
+static TwoReaders readers;
 static bool hasDistance = false;
+static ScanGate::Config gateSettings;  // as set on the site
 static const char *nameOf(Event event) {
   switch (event) {
     case Event::Added: return "added";
@@ -209,6 +227,15 @@ static const char *nameOf(Event event) {
     case Event::Saved: return "saved, will be sent again later";
     default: return "failed";
   }
+}
+#endif
+
+#ifdef CAMERA_READER
+// The camera needs longer to read a barcode, so wait longer before calling it unreadable.
+static void configureGate() {
+  ScanGate::Config config = gateSettings;
+  config.photoAfterMs = max(config.photoAfterMs, photoWait());
+  gate.configure(config);
 }
 #endif
 
@@ -337,10 +364,8 @@ void setup() {
 
 #ifdef CAMERA_READER
   sensorWorking = camera::begin() && camera_reader::begin();
-  if (!sensorWorking) log_e("Camera not found, so nothing can be scanned.");
-  ScanGate::Config usual;
-  usual.photoAfterMs = CAMERA_PHOTO_AFTER_MS;
-  gate.configure(usual);
+  if (!sensorWorking) log_e("The camera isn't working. Only a scanner module can read barcodes, and there are no photos.");
+  scanner::begin();
   hasDistance = distance::begin();
   Serial.println(hasDistance ? "Distance sensor found. Only items held close count."
                              : "No distance sensor. Any barcode in view counts.");
@@ -358,8 +383,12 @@ void loop() {
   watchButtons();
 
 #ifdef CAMERA_READER
+  std::string raw;
+  const std::string fromModule = scanner::read(raw) ? parseBarcode(raw) : "";
+  if (!fromModule.empty()) cameraReads.trust(nowMs(), fromModule, true);
   camera_reader::Read read;
-  const bool trusted = sensorWorking && camera_reader::next(read) && cameraReads.trust(nowMs(), read.gtin, read.sure);
+  const bool trusted = sensorWorking && camera_reader::next(read) && readers.cameraCounts(nowMs(), read.gtin) &&
+                       cameraReads.trust(nowMs(), read.gtin, read.sure);
   int mm = cameraReads.distance(nowMs());
   if (!hasDistance || distance::read(mm)) {
     if (hasDistance) {
@@ -370,10 +399,23 @@ void loop() {
   }
   static ReadTimer timer;
   if (hasDistance) timer.update(gate.itemPresent());
-  if (trusted) {
-    Serial.printf("Read %s\n", read.gtin);
+  if (!gate.itemPresent()) readers.nothingClose();
+  if (!fromModule.empty() && gate.itemPresent()) {
+    // It repeats itself for as long as the item is there.
+    if (readers.isNew(fromModule)) Serial.printf("Read %s (scanner module)\n", fromModule.c_str());
+    timer.report();
+    readers.moduleRead(nowMs(), fromModule);
+    onCode(fromModule);
+  } else if (trusted) {
+    Serial.printf("Read %s (camera)\n", read.gtin);
     timer.report();
     onCode(read.gtin);
+  }
+  // The scanner module can turn up, or go quiet, at any time.
+  static uint32_t waiting = 0;
+  if (photoWait() != waiting) {
+    waiting = photoWait();
+    configureGate();
   }
 #else
   int mm;
@@ -407,10 +449,11 @@ void loop() {
   uploader::Settings settings;
   if (uploader::newSettings(settings)) {
 #ifdef CAMERA_READER
-    // The camera needs longer to read a barcode, so wait longer before calling it unreadable.
-    settings.gate.photoAfterMs = max<uint32_t>(settings.gate.photoAfterMs, CAMERA_PHOTO_AFTER_MS);
-#endif
+    gateSettings = settings.gate;
+    configureGate();
+#else
     gate.configure(settings.gate);
+#endif
     photoStart = settings.gate.photoStart;
     feedback::setSound(settings.sound);
     turning.configure(settings.turnMs);
@@ -427,7 +470,12 @@ void loop() {
     }
   }
 
-  feedback::setBase(!sensorWorking || uploader::refused() ? feedback::Base::Broken
+#ifdef CAMERA_READER
+  const bool canRead = sensorWorking || scanner::connected();
+#else
+  const bool canRead = sensorWorking;
+#endif
+  feedback::setBase(!canRead || uploader::refused() ? feedback::Base::Broken
                     : gate.itemPresent() && !gate.leftThere(nowMs()) ? feedback::Base::ItemSeen
                     : WiFi.status() != WL_CONNECTED       ? feedback::Base::Connecting
                                                           : feedback::Base::Ready);

@@ -2,8 +2,8 @@
 #include <cstdint>
 #include <string>
 
-// Reads barcodes with the board's own camera, until the scanner module arrives. Slower and
-// fussier than the module: it needs good light, a sharp picture and a steady hand.
+// Reads barcodes with the board's own camera. Slower and fussier than the scanner module: it needs
+// good light, a sharp picture and a steady hand.
 // UNTESTED on a real board.
 namespace camera_reader {
 

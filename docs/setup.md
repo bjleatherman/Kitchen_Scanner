@@ -78,13 +78,15 @@ cd firmware
 pio run -e bench -t upload && pio device monitor
 ```
 
-**With no scanner module yet**, the board can read barcodes with its own camera. See [Read barcodes with the camera](camera-reader.md).
-
-**When everything is wired up:**
+**For daily use**, one build reads with the scanner module and with the board's own camera. It works with either one missing, so nothing has to be flashed again when a part is added. See [Read barcodes with the camera](camera-reader.md).
 
 ```sh
-pio run -e device -t upload && pio device monitor
+pio run -e camera -t upload && pio device monitor
 ```
+
+The monitor says `Scanner module found.` within a few seconds if the module is wired up. The Waveshare Module (D) needs no setup: its factory settings are UART, 9600 baud and continuous mode, and the firmware shortens its pause between reads each time it starts. If its settings were changed, scan the factory reset code in its manual.
+
+The `device` build reads with the module only.
 
 The same build goes on every scanner. Its lights blink blue until it is set up:
 
