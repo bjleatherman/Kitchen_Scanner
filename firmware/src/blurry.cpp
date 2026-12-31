@@ -16,6 +16,8 @@ constexpr int REACH = 5;                               // modules that blur can 
 constexpr int BAND = 5;                                // strips averaged for one try
 
 constexpr float MOST_ERROR = .10f;  // the share of the picture that a good match may leave unexplained
+// Two different codes differ by more than this, because at least two of their digits do.
+constexpr float CERTAIN = .02f;
 
 // A digit's seven modules on the left half, first module in the top bit. The right half is inverted.
 constexpr uint8_t LEFT[10] = {0x0D, 0x19, 0x13, 0x3D, 0x23, 0x31, 0x2F, 0x3B, 0x37, 0x0B};
@@ -49,6 +51,19 @@ void barsOf(uint64_t code, bool *bars) {
   }
 }
 
+// An EAN-13 draws some digits of its left half in a second style, which stand for the first digit.
+void barsOfEan(uint64_t code, bool *bars) {
+  constexpr uint8_t SECOND[10] = {0b000000, 0b001011, 0b001101, 0b001110, 0b010011, 0b011001, 0b011100, 0b010101, 0b010110, 0b011010};
+  barsOf(code % 1000000000000, bars);
+  const int second = SECOND[code / 1000000000000];
+  for (int i = 0; i < 6; i++) {
+    if (!(second >> (5 - i) & 1)) continue;
+    bool *digit = bars + digitAt(i);
+    std::reverse(digit, digit + 7);
+    for (int k = 0; k < 7; k++) digit[k] = !digit[k];
+  }
+}
+
 void blurred(const bool *bars, const Kernel &kernel, float *out) {
   std::fill(out, out + N, 0.f);
   for (int m = 0; m < MODULES; m++) {
@@ -58,12 +73,15 @@ void blurred(const bool *bars, const Kernel &kernel, float *out) {
   }
 }
 
+// A tilted package stretches one end of the barcode (`curve`), and a round one its middle (`bend`).
+float roundness(float u) { return 2.6f * (2 * u - 1); }
+
 // Reads the line at each sample. `slope` is how fast it changes there, per pixel.
 void take(const std::vector<float> &line, const Fit &f, float *z, float *slope) {
   const int last = int(line.size()) - 2;
   for (int j = 0; j < N; j++) {
     const float t = timeOf(j), u = t / MODULES;
-    const float x = std::clamp(f.start + t * f.module + f.curve * 4 * u * (1 - u), 0.f, float(last));
+    const float x = std::clamp(f.start + t * f.module + (f.curve + f.bend * roundness(u)) * 4 * u * (1 - u), 0.f, float(last));
     const int i = std::min(int(x), last);
     slope[j] = line[i + 1] - line[i];
     z[j] = line[i] + (x - i) * slope[j];
@@ -133,37 +151,39 @@ void measure(const std::vector<float> &line, const bool *bars, const Fit &f, Try
 }
 
 // Nudges the position, size, curve and blur until the code fits as well as it can.
-void improve(const std::vector<float> &line, uint64_t code, Fit &f, Shade *shade) {
-  bool bars[MODULES];
-  barsOf(code, bars);
+void improve(const std::vector<float> &line, const bool *bars, Fit &f, Shade *shade) {
   static Try t, next;
   measure(line, bars, f, t);
   for (int round = 0; round < 8; round++) {
     blurred(bars, Kernel(f.blur + .02f), t.less);
-    float a[10][11] = {};
+    float a[11][12] = {};
     for (int j = 0; j < N; j++) {
       const float u = timeOf(j) / MODULES, b = t.bars[j], s = t.slope[j];
       const float ink = t.shade[3] + u * (t.shade[4] + u * t.shade[5]);
-      const float row[10] = {1, u, u * u, b, b * u, b * u * u,
-                             -s, -s * u * MODULES * .1f, -s * 4 * u * (1 - u), ink * (t.less[j] - b) * 50};
-      for (int r = 0; r < 10; r++) {
-        for (int c = r; c < 10; c++) a[r][c] += row[r] * row[c];
-        a[r][10] += row[r] * t.z[j];
+      const float row[11] = {1, u, u * u, b, b * u, b * u * u,
+                             -s, -s * u * MODULES * .1f, -s * 4 * u * (1 - u), -s * 4 * u * (1 - u) * roundness(u),
+                             ink * (t.less[j] - b) * 50};
+      for (int r = 0; r < 11; r++) {
+        for (int c = r; c < 11; c++) a[r][c] += row[r] * row[c];
+        a[r][11] += row[r] * t.z[j];
       }
     }
-    for (int r = 0; r < 10; r++) {
+    for (int r = 0; r < 11; r++) {
       for (int c = 0; c < r; c++) a[r][c] = a[c][r];
       if (r >= 6) a[r][r] *= 1.02f;
+      // Until the rest is about right, the roundness only leads astray.
+      if (r == 9 && t.error > .3f) a[r][r] = 1e9f;
     }
     if (!solve(a)) break;
     bool better = false;
     for (float step = 1; step > .2f; step /= 2) {
       const auto limited = [&](float v, float most) { return std::clamp(v * step, -most, most); };
       Fit g = f;
-      g.start += limited(a[6][10], f.module);
-      g.module += limited(a[7][10] * .1f, f.module * .02f);
-      g.curve = std::clamp(g.curve + limited(a[8][10], f.module), -2.5f * f.module, 2.5f * f.module);
-      g.blur = std::clamp(g.blur + limited(a[9][10], .2f), .3f, 1.5f);
+      g.start += limited(a[6][11], f.module);
+      g.module += limited(a[7][11] * .1f, f.module * .02f);
+      g.curve = std::clamp(g.curve + limited(a[8][11], f.module), -4 * f.module, 4 * f.module);
+      g.bend = std::clamp(g.bend + limited(a[9][11], f.module), -3 * f.module, 3 * f.module);
+      g.blur = std::clamp(g.blur + limited(a[10][11], .2f), .3f, 1.5f);
       measure(line, bars, g, next);
       if (next.error < t.error) {
         better = next.error < t.error * .995f;
@@ -175,13 +195,19 @@ void improve(const std::vector<float> &line, uint64_t code, Fit &f, Shade *shade
     if (!better) break;
   }
   f.error = t.error;
-  f.code = code;
   if (!shade) return;
   for (int j = 0; j < N; j++) {
     const float u = timeOf(j) / MODULES;
     shade->white[j] = t.shade[0] + u * (t.shade[1] + u * t.shade[2]);
     shade->ink[j] = -(t.shade[3] + u * (t.shade[4] + u * t.shade[5]));
   }
+}
+
+void improve(const std::vector<float> &line, uint64_t code, Fit &f, Shade *shade) {
+  bool bars[MODULES];
+  barsOf(code, bars);
+  improve(line, bars, f, shade);
+  f.code = code;
 }
 
 // Other kinds of barcode, such as the European EAN-13, draw some digits in a second style. If the
@@ -267,8 +293,10 @@ Best search(const float *z, const Shade &shade, float blur, bool checked) {
       }
     }
   }
-  static std::vector<Best> now, later;
-  now.assign(1000, {});  // [digit before][digit][check sum so far]
+  // [digit before][digit][check sum so far]. The small ones fit in the board's fast memory.
+  static std::vector<Best> tables[2][2];
+  std::vector<Best> &now = tables[checked][0], &later = tables[checked][1];
+  now.assign(100 * sums, {});
   now[0].first = {0, 0};
   for (int i = 0; i < 12; i++) {
     const int at = digitAt(i), first = (at + EDGE) * PER_MODULE;
@@ -307,14 +335,14 @@ Best search(const float *z, const Shade &shade, float blur, bool checked) {
     }
     // States are [digit before][digit]. The last digit of each half has nothing after it, so the
     // next half starts from a single state.
-    later.assign(1000, {});
+    later.assign(100 * sums, {});
     for (int p = 0; p < (hasBefore ? 10 : 1); p++) {
       for (int d = 0; d < 10; d++) {
-        const Best *from = &now[hasBefore ? p * 100 + d * 10 : 0];
+        const Best *from = &now[hasBefore ? (p * 10 + d) * sums : 0];
         const float known = base + oneBefore[p] + oneHere[d] + beforeHere[p][d];
         for (int n = 0; n < (hasAfter ? 10 : 1); n++) {
           const float cost = std::max(0.f, known + oneAfter[n] + hereAfter[d][n] + beforeAfter[p][n]);
-          Best *to = &later[hasAfter ? d * 100 + n * 10 : 0];
+          Best *to = &later[hasAfter ? (d * 10 + n) * sums : 0];
           for (int sum = 0; sum < sums; sum++) {
             if (from[sum].first.cost >= 1e30f) continue;
             Best &next = to[(sum + weightOf(i) * d) % sums];
@@ -331,16 +359,44 @@ Best search(const float *z, const Shade &shade, float blur, bool checked) {
   return now[0];
 }
 
+// The plainest shading: the same paper and ink all along.
+void flatShade(const float *z, Shade &shade) {
+  float sorted[N];
+  std::copy(z, z + N, sorted);
+  std::sort(sorted, sorted + N);
+  std::fill(shade.white, shade.white + N, sorted[N * 95 / 100]);
+  std::fill(shade.ink, shade.ink + N, sorted[N * 95 / 100] - sorted[N * 3 / 100]);
+}
+
+// Tries a few positions and curves around a rough guess, without improving any of them, and returns
+// the one where some code comes closest. `cost` tells how close, for comparing guesses.
+Fit bestStart(const std::vector<float> &line, const Fit &guess, float &cost) {
+  float z[N], slope[N];
+  static Shade shade;
+  Fit best = guess;
+  cost = 1e30f;
+  for (float curve : {0.f, -1.3f, 1.3f, -2.6f, 2.6f}) {
+    for (float shift : {0.f, -.7f, .7f}) {
+      Fit f = guess;
+      f.curve = curve * guess.module;
+      f.start += shift * guess.module;
+      take(line, f, z, slope);
+      flatShade(z, shade);
+      if (shade.ink[0] < 1) continue;
+      const float here = search(z, shade, f.blur, false).first.cost / (shade.ink[0] * shade.ink[0]);
+      if (here < cost) cost = here, best = f;
+    }
+  }
+  return best;
+}
+
 // Works out the code from a rough idea of where the barcode is. Unless `hopeful`, it stops early when
 // nothing comes close.
 Fit read(const std::vector<float> &line, Fit guess, bool hopeful) {
   float z[N], slope[N];
   take(line, guess, z, slope);
-  std::vector<float> sorted(z, z + N);
-  std::sort(sorted.begin(), sorted.end());
   static Shade shade;
-  std::fill(shade.white, shade.white + N, sorted[N * 95 / 100]);
-  std::fill(shade.ink, shade.ink + N, sorted[N * 95 / 100] - sorted[N * 3 / 100]);
+  flatShade(z, shade);
 
   Fit best = guess;
   best.error = 9;
@@ -388,7 +444,7 @@ std::vector<float> average(const Strips &s, int first, float lean, bool backward
     const float part = shift - whole;
     for (int x = 0; x < s.length; x++) {
       const int a = std::clamp(x + whole, 0, s.length - 1), b = std::min(a + 1, s.length - 1);
-      out[x] += (line[a] + part * (line[b] - line[a])) / (BAND * Strips::STEP);
+      out[x] += (line[a] + part * (line[b] - line[a])) / (BAND * s.step);
     }
   }
   if (backwards) std::reverse(out.begin(), out.end());
@@ -444,11 +500,12 @@ struct Extremes {
 // Finds stretches as busy as a barcode, with paper on both sides. No flat part inside a barcode is
 // longer than 4 modules, and the margins are about 9, so the right size shows itself.
 void findSpots(const std::vector<float> &full, int band, std::vector<Spot> &spots) {
-  const int n = full.size() / 2;
+  // Half the detail is plenty, and faster, unless the barcode is small.
+  const int shrink = full.size() > 500 ? 2 : 1, n = full.size() / shrink;
   std::vector<float> line(n);
-  for (int i = 0; i < n; i++) line[i] = (full[2 * i] + full[2 * i + 1]) / 2;
+  for (int i = 0; i < n; i++) line[i] = (full[shrink * i] + full[shrink * i + shrink - 1]) / 2;
   const Extremes extremes(line);
-  for (float module = 1.2f; module * MODULES < n * .92f; module *= 1.12f) {  // in half-size pixels
+  for (float module = 1.2f; module * MODULES < n * .92f; module *= 1.12f) {  // in pixels of `line`
     // A long reach copes with faint bars, and a short one with narrow margins.
     for (const auto &[reach, rest] : {std::pair{3.5f, 1.f}, std::pair{2.6f, .6f}}) {
       const int r = std::max(2, int(module * reach + .5f));
@@ -467,7 +524,7 @@ void findSpots(const std::vector<float> &full, int band, std::vector<Spot> &spot
           const int to = x - calm;
           const float size = float(to - from - 2 * r) / MODULES;
           if (size > module * .9f && size < module * 1.12f && striped(line, from + r, to - r)) {
-            spots.push_back({band, 2.f * (from + r), 2 * size});
+            spots.push_back({band, float(shrink * (from + r)), shrink * size});
           }
           from = -1;
         }
@@ -479,7 +536,7 @@ void findSpots(const std::vector<float> &full, int band, std::vector<Spot> &spot
 bool convincing(const Fit &f) { return f.error < MOST_ERROR && f.rival > f.error * 1.15f && f.blur < 1.15f; }
 
 // Reads the barcode that a group of spots belongs to, as a 12-digit number, or 0.
-uint64_t readGroup(const Strips &strips, const std::vector<Spot> &group, bool (*outOfTime)()) {
+uint64_t readGroup(const Strips &strips, const std::vector<Spot> &group, bool &sure, bool (*outOfTime)()) {
   // How far the bars lean, and where they are in the middle.
   float mb = 0, ms = 0, mm = 0, sbb = 0, sbs = 0;
   for (const Spot &s : group) mb += s.band, ms += s.start, mm += s.module;
@@ -492,7 +549,7 @@ uint64_t readGroup(const Strips &strips, const std::vector<Spot> &group, bool (*
   const int middle = (top + bottom) / 2, apart = std::max(BAND, (bottom - top) / 3);
   uint64_t agreed = 0;
   int votes = 0;
-  float doubt = 0;
+  float doubt = 0, worst = 0;
   static float left[3][N];
   bool backwards = false;
   Fit known;
@@ -501,25 +558,37 @@ uint64_t readGroup(const Strips &strips, const std::vector<Spot> &group, bool (*
     if (band < 0 || band + BAND > strips.count) continue;
     Fit best;
     float other = 0;
-    for (int way = 0; way < 2; way++) {
-      if (convincing(best) || (votes && bool(way) != backwards)) continue;
-      const std::vector<float> line = average(strips, band, lean, way);
-      Fit guess;
-      guess.module = votes ? known.module : mm;
-      guess.blur = votes ? known.blur : .8f;
-      const float start = ms + (band - mb) * lean;
-      const float begin = votes ? known.start + (band - knownBand) * (way ? -lean : lean)
-                          : way ? strips.length - 1 - (start + mm * MODULES)
-                                : start;
-      for (float curve : {0.f, -1.f, 1.f}) {
-        if (convincing(best) || (votes && curve != 0)) break;
+    // Flat first, then round like a can.
+    for (float bend : {0.f, 1.2f}) {
+      if (bend && (votes || convincing(best))) break;
+      std::vector<float> lines[2];
+      Fit guesses[2];
+      float costs[2] = {};
+      for (int way = 0; way < 2; way++) {
+        if (votes && bool(way) != backwards) continue;
         if (outOfTime && outOfTime()) return 0;
-        guess.curve = votes ? known.curve : curve * mm;
-        guess.start = begin;
-        const Fit f = read(line, guess, votes > 0);
+        lines[way] = average(strips, band, lean, way);
+        Fit &guess = guesses[way];
+        if (votes) {
+          guess = known;
+          guess.start += (band - knownBand) * (way ? -lean : lean);
+        } else {
+          const float start = ms + (band - mb) * lean;
+          guess.module = mm;
+          guess.bend = bend * mm;
+          guess.blur = .8f;
+          guess.start = way ? strips.length - 1 - (start + mm * MODULES) : start;
+          guess = bestStart(lines[way], guess, costs[way]);
+        }
+      }
+      const int likelier = votes ? backwards : costs[1] < costs[0];
+      for (int way : {likelier, 1 - likelier}) {
+        if (convincing(best) || lines[way].empty()) continue;
+        if (outOfTime && outOfTime()) return 0;
+        const Fit f = read(lines[way], guesses[way], votes > 0);
         if (f.error < best.error) {
           best = f;
-          other = f.error < MOST_ERROR ? otherKind(line, f, left[votes]) : 0;
+          other = f.error < MOST_ERROR ? otherKind(lines[way], f, left[votes]) : 0;
           if (!votes) backwards = way;
         }
       }
@@ -534,6 +603,7 @@ uint64_t readGroup(const Strips &strips, const std::vector<Spot> &group, bool (*
     known = best;
     knownBand = band;
     doubt += other;
+    worst = std::max(worst, best.error);
     votes++;
   }
   if (votes < 2 || doubt / votes > .05f) return 0;
@@ -555,15 +625,62 @@ uint64_t readGroup(const Strips &strips, const std::vector<Spot> &group, bool (*
     for (int j = from; j < from + 13 * PER_MODULE; j++) here += same[j];
     if (here * known.error > .007f) return 0;
   }
+  sure = votes == 3 && worst < CERTAIN;
   return agreed;
 }
 
 }  // namespace
 
-std::string upc(const Strips &strips, bool (*outOfTime)()) {
+Opinion check(const Strips &strips, uint64_t code, float from, float to, int top, int bottom, bool (*outOfTime)()) {
+  lastFits.clear();
+  const bool backwards = to < from;
+  const int middle = (top + bottom - BAND) / 2, apart = std::max(BAND, (bottom - top) / 3);
+  int agree = 0;
+  bool bars[MODULES];
+  barsOfEan(code, bars);
+  for (int band : {middle, middle - apart, middle + apart}) {
+    if (band < 0 || band + BAND > strips.count) continue;
+    const std::vector<float> line = average(strips, band, 0, backwards);
+    Fit f;
+    f.module = std::fabs(to - from) / MODULES;
+    f.start = backwards ? strips.length - 1 - from : from;
+    f.blur = .6f;
+    if (f.module < 1) return Opinion::Unsure;
+    Fit fit = f;
+    static Try t;
+    for (float bend : {.3f, 1.1f, 2.f}) {
+      for (float curve : {0.f, -.7f, .7f, -1.4f, 1.4f, -2.2f, 2.2f, -3.f, 3.f}) {
+        Fit g = f;
+        g.curve = curve * f.module;
+        g.bend = bend * f.module;
+        measure(line, bars, g, t);
+        if (t.error < fit.error) fit = g, fit.error = t.error;
+      }
+      if (fit.error < .2f) break;
+    }
+    improve(line, bars, fit, nullptr);
+    fit.code = code;
+    lastFits.push_back(fit);
+    if (fit.error < CERTAIN) {
+      if (++agree == 2) return Opinion::Agree;
+      continue;
+    }
+    if (outOfTime && outOfTime()) return Opinion::Unsure;
+    float cost;
+    const Fit other = read(line, bestStart(line, f, cost), false);
+    lastFits.push_back(other);
+    if (other.code != code && other.error < .15f && other.rival > 1.15f * other.error && other.error < .7f * fit.error) {
+      return Opinion::Disagree;
+    }
+  }
+  return Opinion::Unsure;
+}
+
+std::string upc(const Strips &strips, bool &sure, bool (*outOfTime)()) {
   lastFits.clear();
   std::vector<Spot> spots;
-  for (int b = 0; b + BAND <= strips.count; b += BAND) findSpots(average(strips, b, 0, false), b, spots);
+  const int stride = std::clamp((strips.count - BAND) / 6, 1, BAND);
+  for (int b = 0; b + BAND <= strips.count; b += stride) findSpots(average(strips, b, 0, false), b, spots);
   // Spots that line up down the picture belong together. Try the tallest groups first.
   for (int tries = 0; tries < 12; tries++) {
     std::vector<int> best;
@@ -582,7 +699,7 @@ std::string upc(const Strips &strips, bool (*outOfTime)()) {
     if (best.size() < 3) return "";
     std::vector<Spot> group;
     for (int i : best) group.push_back(spots[i]);
-    if (uint64_t code = readGroup(strips, group, outOfTime)) {
+    if (uint64_t code = readGroup(strips, group, sure, outOfTime)) {
       std::string digits(12, '0');
       for (int i = 11; i >= 0; i--, code /= 10) digits[i] = char('0' + code % 10);
       return digits;

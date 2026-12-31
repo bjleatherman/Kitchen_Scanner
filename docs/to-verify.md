@@ -14,6 +14,7 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] Stock on the list matches Kroger's app for a few items: in stock, out of stock, and not available for pickup. Kroger's documentation contradicts itself on whether a lookup by product ID also looks at the store. If everything says "Stock unknown", it doesn't, and `productsAtStore` has to ask for one product at a time (`/products/{id}`).
 - [ ] An item with "Not sold at your store" really isn't sold there. The site says this when Kroger returns nothing for it.
 - [ ] With delivery chosen on the store page, an added item is in the cart for delivery.
+- [ ] When Kroger has no match for a name, it returns nothing. If it returns loosely related products instead, the site takes them for matches and never says "similar" (`searchOrSimilar` in `site/src/similar.ts`).
 - [ ] Kroger's terms allow saving product names and sizes.
 
 ## Google sign-in
@@ -25,18 +26,25 @@ The code follows third-party copies of Kroger's documentation.
 
 - [ ] Open Food Facts and UPCitemdb accept requests from Cloudflare, which shares its addresses between customers.
 
+- [ ] Their pictures show the right package for about 20 real items that Kroger doesn't know. The site shows Kroger's picture first, then your own, then theirs.
+- [ ] Kroger's terms allow showing its pictures and keeping their addresses.
+- [ ] Adding a picture works from an iPhone and an Android phone.
+
 ## Hardware
 
 - [ ] The scanner's TX pin is 3.3 V.
 - [ ] The scanner reads at 4 to 10 cm, and how fast. Try a can, a glossy bag and a small box.
-- [ ] Set the scanner to start when its view changes, using the codes in its manual.
+- [ ] The monitor says `Scanner module found.`, which needs both of its data wires.
+- [ ] The scanner's light, which is on all the time in continuous mode, doesn't bother anyone. Its manual has a "Sense mode" code that starts it when the light in view changes.
+- [ ] The OV5640 camera says `Autofocus is on`, its photos aren't mirrored or upside down, and it stays cool enough to touch with its heat sink on.
+- [ ] The scanner module and the camera don't add the same item twice.
 - [ ] `present_mm` (120) suits the real mounting, and nothing in the can sets it off.
 - [ ] The distance sensor gives good readings very close up and on shiny packages. An untrusted reading counts as nothing there.
 - [ ] Photos are sharp at that distance.
 - [ ] Setup mode: the page opens by itself on iPhone and Android, and pairing works.
 - [ ] Light colors and beep tones suit the kitchen.
 
-## Reading barcodes with the camera (temporary)
+## Reading barcodes with the camera
 
 The `camera` builds pass on drawn pictures and in an emulator, never on a real board.
 
@@ -51,8 +59,13 @@ Tested with pretend AI answers and simulated distance readings, never with a rea
 
 - [ ] Gemma 4 on Cloudflare accepts the photo and answers in the asked format. Try it on the test site: **Simulate**, **Compare photo readers**.
 - [ ] Which model reads real packages best, above all the size and flavor.
+- [ ] An unreadable barcode arrives as a second photo, and the AI copies its digits correctly. Count how often it's wrong.
 - [ ] The scanner's photos are sharp and bright enough for small print.
 - [ ] 5 seconds is enough to turn a package around, and "held still" doesn't fire too early.
+- [ ] The photo button on D2 works: a press takes a photo, 3 to 10 seconds opens setup, 10 seconds restarts.
+- [ ] Three shakes are noticed every time, and never by accident. Tune `shake_check.cpp`.
+- [ ] A hand moves more than 4 mm in 2 seconds and an open lid less, for "When it's held in a hand". `camera-bench` prints the movement. Tune `hand_check.h`.
+- [ ] Each case in [the table](photo-reading.md#when-the-barcode-cant-be-read), on the real can.
 - [ ] A scanner-module build has room in memory for its larger photos (1600 x 1200).
 
 ## Known gaps

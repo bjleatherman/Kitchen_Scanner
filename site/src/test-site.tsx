@@ -10,7 +10,7 @@ import {
   getMode, MODES, PRODUCTS, readCart, setMode, startOver, withPretendKroger, type CartRow, type Mode,
 } from "./pretend-kroger";
 import { PRETEND_PHOTO } from "./pretend-photo";
-import { getScan, runScheduled, type Scan } from "./scans";
+import { getScan, onTheHour, runScheduled, type Scan } from "./scans";
 import { createPairingCode, findByToken, saveScanner, type Scanner } from "./scanners";
 import { newId } from "./crypto";
 
@@ -50,7 +50,7 @@ async function pretendScanner(c: Ctx): Promise<Scanner | null> {
 const back = (c: Ctx, params: Record<string, string>) =>
   c.redirect(`/simulate?${new URLSearchParams(params)}`, 303);
 
-async function sendScan(c: Ctx, scan: { id: string; code: string | null; ageMs: number; replaces?: string }, photo?: File) {
+async function sendScan(c: Ctx, scan: { id: string; code: string | null; ageMs: number; replaces?: string }, photo?: File, barcodePhoto?: File) {
   if (!(await pretendScanner(c))) return back(c, {});
   const token = tokenOf(c);
   const res = await send(
@@ -62,9 +62,10 @@ async function sendScan(c: Ctx, scan: { id: string; code: string | null; ageMs: 
   const { result, want_photo } = await res.json<{ result: string; want_photo: boolean }>();
   const shown: Record<string, string> = { scan: scan.id, result };
   if (want_photo) {
-    const jpeg = photo?.size
-      ? new Uint8Array(await photo.arrayBuffer())
-      : Uint8Array.from(atob(PRETEND_PHOTO), (ch) => ch.charCodeAt(0));
+    const read = async (file?: File) =>
+      file?.size ? new Uint8Array(await file.arrayBuffer()) : Uint8Array.from(atob(PRETEND_PHOTO), (ch) => ch.charCodeAt(0));
+    const jpeg = await read(photo);
+    if (!scan.code) await send(c, "PUT", `/scans/${scan.id}/barcode-photo`, await read(barcodePhoto), token);
     shown.photo = String((await send(c, "PUT", `/scans/${scan.id}/photo`, jpeg, token)).status);
   }
   return back(c, shown);
@@ -87,7 +88,7 @@ const PHOTO: Record<string, string> = {
 };
 const READING_LABELS: [keyof Read["reading"], string][] = [
   ["brand", "Brand"], ["product", "Product"], ["variety", "Flavor or kind"], ["size", "Size"], ["pack_count", "In the pack"],
-  ["category", "Type"], ["other", "Also on it"], ["unsure", "Not sure about"],
+  ["category", "Type"], ["other", "Also on it"], ["barcode", "Barcode number"], ["unsure", "Not sure about"],
 ];
 
 const DONE: Record<string, string> = {
@@ -204,8 +205,13 @@ const Simulate = (p: { scanner: Scanner; mode: Mode; cart: CartRow[]; kroger: st
               </select>
             </label>
             <label>
-              Photo it takes (optional)
+              Photo of the front (optional)
               <input type="file" name="photo" accept="image/*" data-shrink />
+            </label>
+            <label>
+              Photo of the barcode (optional)
+              <input type="file" name="barcode_photo" accept="image/*" data-shrink />
+              <small>Sent only when no barcode was read, for the AI to try.</small>
             </label>
             <button>Scan</button>
           </form>
@@ -215,7 +221,7 @@ const Simulate = (p: { scanner: Scanner; mode: Mode; cart: CartRow[]; kroger: st
           <div class="card">
             <p>
               {p.scanner.name}: ignores repeats for {p.scanner.settings.cooldown_s} s, sees items within{" "}
-              {p.scanner.settings.present_mm} mm, takes a photo after {p.scanner.settings.photo_after_ms} ms, gives {p.scanner.settings.turn_ms} ms to turn an item around, sound{" "}
+              {p.scanner.settings.present_mm} mm, starts photos by &quot;{p.scanner.settings.photo_start}&quot; after {p.scanner.settings.photo_after_ms} ms, gives {p.scanner.settings.turn_ms} ms to turn an item around, sound{" "}
               {p.scanner.settings.sound ? "on" : "off"}. <a href={`/scanners/${p.scanner.id}`}>Change these</a>
             </p>
             <div class="actions">
@@ -298,6 +304,7 @@ simulate.post("/scan", async (c) => {
       replaces: field("replaces") || undefined,
     },
     form.photo instanceof File ? form.photo : undefined,
+    form.barcode_photo instanceof File ? form.barcode_photo : undefined,
   );
 });
 
@@ -403,7 +410,7 @@ simulate.post("/photo", async (c) => {
   if (!success) return comparePage(c, { error: "That's a lot of photos. Try again in a minute." });
   const results = await Promise.all(names.map(async (name): Promise<Compared> => {
     try {
-      return { name, read: await readWith(ai, name, jpeg, 60_000) };
+      return { name, read: await readWith(ai, name, [jpeg], 60_000) };
     } catch (e) {
       return { name, error: explain(e) };
     }
@@ -458,5 +465,5 @@ function markAsTest(req: Request, res: Response): Response {
 
 export default {
   fetch: async (req, env, ctx) => markAsTest(req, await app.fetch(req, await withPretendKroger(env), ctx)),
-  scheduled: (_event, env, ctx) => ctx.waitUntil(withPretendKroger(env).then(runScheduled)),
+  scheduled: (event, env, ctx) => ctx.waitUntil(withPretendKroger(env).then((e) => runScheduled(e, onTheHour(event)))),
 } satisfies ExportedHandler<Env>;

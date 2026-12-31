@@ -78,6 +78,7 @@ export async function startOver(env: Env, household: string): Promise<void> {
     ),
     // Shared by all test households, and only a cache.
     d.prepare("DELETE FROM catalog"),
+    d.prepare("DELETE FROM kroger_products"),
     d.prepare("DELETE FROM stock"),
     d.prepare("DELETE FROM pretend_kroger"),
   ]);
@@ -122,10 +123,10 @@ async function answer(env: Env, url: URL, init: RequestInit, realSearch: boolean
       const real = res.ok ? (await res.json<{ data?: unknown[] }>()).data : [];
       return Response.json({ data: [...pretend, ...(real ?? [])] });
     }
+    // Every word has to match, so that a longer name shows the search for similar items.
     const words = (url.searchParams.get("filter.term") ?? "").toLowerCase().split(" ");
-    const hits = PRODUCTS.filter((p) => words.some((w) => p.name.toLowerCase().includes(w)));
-    // Always offer something, so that any item can be identified.
-    return Response.json({ data: asKrogerWrites(hits.length ? hits : PRODUCTS, atStore) });
+    const hits = PRODUCTS.filter((p) => words.every((w) => p.name.toLowerCase().includes(w)));
+    return Response.json({ data: asKrogerWrites(hits, atStore) });
   }
 
   if (path.endsWith("/locations")) return realSearch ? fetch(url, init) : Response.json({ data: STORES });

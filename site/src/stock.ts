@@ -105,6 +105,7 @@ export async function searchAtStore(env: Env, store: HouseholdStore | null, term
   return results;
 }
 
+/** Old rows are never shown, so this only saves space. */
 export const forgetOldStock = (env: Env) =>
   env.DB.prepare("DELETE FROM stock WHERE checked_at < ?").bind(Date.now() - FRESH);
 

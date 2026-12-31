@@ -2,8 +2,8 @@
 #include <cstdint>
 #include <string>
 
-// Reads barcodes with the board's own camera, until the scanner module arrives. Slower and
-// fussier than the module: it needs good light, a sharp picture and a steady hand.
+// Reads barcodes with the board's own camera. Slower and fussier than the scanner module: it needs
+// good light, a sharp picture and a steady hand.
 // UNTESTED on a real board.
 namespace camera_reader {
 
@@ -26,10 +26,8 @@ bool next(Read &read);
 struct Status {
   uint32_t taken = 0;     // since start. Goes up the moment a picture is taken.
   uint32_t pictures = 0;  // since start. Goes up once it has been searched.
-  uint32_t lastMs = 0;    // time spent on the last picture
-  uint32_t unpackMs = 0;  // the part of that before searching
-  uint32_t stripesMs = 0; // the part spent on UPC and EAN
-  uint32_t blurMs = 0;    // the part spent on UPCs that are out of focus, if nothing else was found
+  uint32_t unpackMs = 0;  // time spent getting the last picture ready
+  uint32_t searchMs = 0;  // and searching it, which the other core does at the same time
   uint32_t sharpness = 0; // higher is sharper. Only compare pictures of the same thing.
 };
 Status status();

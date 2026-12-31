@@ -11,6 +11,7 @@ constexpr uint64_t SENSOR_STALE_MS = 500;
 
 void ScanGate::onDistance(uint64_t now, int mm) {
   lastReading_ = now;
+  hand_.add(now, mm);
   const int limit = config_.presentMm + (present_ ? LEAVE_MARGIN_MM : 0);
   const bool close = mm != NOTHING && mm <= limit;
 
@@ -21,6 +22,7 @@ void ScanGate::onDistance(uint64_t now, int mm) {
       ready_ = false;
       handled_ = false;
       presentSince_ = now;
+      stillAt_ = 0;
       showing_++;
     }
   } else {
@@ -34,6 +36,7 @@ void ScanGate::onDistance(uint64_t now, int mm) {
     }
   }
   if (present_) refreshShown(now);
+  if (present_ && hand_.still(now)) stillAt_ = now;
 }
 
 void ScanGate::tick(uint64_t now) {
@@ -72,13 +75,19 @@ ScanGate::Read ScanGate::onCode(uint64_t now, const std::string &gtin) {
 }
 
 bool ScanGate::photoDue(uint64_t now) {
-  if (!present_ || handled_ || now - presentSince_ < config_.photoAfterMs) return false;
+  if (!byItself() || !present_ || handled_ || now - presentSince_ < waitMs()) return false;
+  // Trash that shifts or a lid that is nudged moves once. A hand keeps moving.
+  if (config_.photoStart == PhotoStart::Hold && (!hand_.held(now) || now - stillAt_ < WATCH_FOR_MS)) return false;
   handled_ = true;
   return true;
 }
 
+bool ScanGate::leftThere(uint64_t now) const {
+  return config_.photoStart == PhotoStart::Hold && present_ && !handled_ && hand_.still(now);
+}
+
 int ScanGate::photoProgress(uint64_t now) const {
-  if (!present_ || handled_) return -1;
+  if (!byItself() || !present_ || handled_ || leftThere(now)) return -1;
   const uint64_t held = now - presentSince_;
-  return held >= config_.photoAfterMs ? 100 : int(held * 100 / config_.photoAfterMs);
+  return held >= waitMs() ? 100 : int(held * 100 / waitMs());
 }

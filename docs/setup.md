@@ -44,6 +44,14 @@ The address `grocery-scanner.app` is already set in `wrangler.jsonc`. To use ano
 
 While the Google app is in **Testing**, only the test users you list can sign in. To let anyone sign up, publish it from its **Audience** page.
 
+To let in only certain people, whatever Google's setting is, give the site a list of their Google addresses, separated by commas:
+
+```sh
+npx wrangler secret put ALLOWED_EMAILS
+```
+
+Anyone you invite to your household has to be on it too. Run the command again to replace the whole list. To open the site to everyone, remove it with `npx wrangler secret delete ALLOWED_EMAILS`.
+
 ## 4. Connect Kroger
 
 1. In your Kroger developer app, use the Production environment and the `product.compact` and `cart.basic:write` scopes.
@@ -70,13 +78,15 @@ cd firmware
 pio run -e bench -t upload && pio device monitor
 ```
 
-**With no scanner module yet**, the board can read barcodes with its own camera. See [Read barcodes with the camera](camera-reader.md).
-
-**When everything is wired up:**
+**For daily use**, one build reads with the scanner module and with the board's own camera. It works with either one missing, so nothing has to be flashed again when a part is added. See [Read barcodes with the camera](camera-reader.md).
 
 ```sh
-pio run -e device -t upload && pio device monitor
+pio run -e camera -t upload && pio device monitor
 ```
+
+The monitor says `Scanner module found.` within a few seconds if the module is wired up. The Waveshare Module (D) needs no setup: its factory settings are UART, 9600 baud and continuous mode, and the firmware shortens its pause between reads each time it starts. If its settings were changed, scan the factory reset code in its manual.
+
+The `device` build reads with the module only.
 
 The same build goes on every scanner. Its lights blink blue until it is set up:
 
@@ -87,7 +97,7 @@ Amber lights and two low beeps mean it couldn't connect. Fix the details and sho
 
 **If it won't read the code,** choose **Type a code instead** on that page. Join the Wi-Fi network called **Kitchen Scanner** and fill in the page that opens. The scanner tries the Wi-Fi and the code while you wait, and says what to fix if either is wrong.
 
-To change the Wi-Fi or move the scanner to another account later, hold the BOOT button for 3 seconds. If the router stops accepting the saved password after a restart, the scanner opens setup by itself and says so on the page.
+To change the Wi-Fi or move the scanner to another account later, hold the BOOT button for 3 seconds, or hold the photo button on D2 for 3 to 10 seconds and let go. Holding the photo button for 10 seconds restarts the scanner instead. If the router stops accepting the saved password after a restart, the scanner opens setup by itself and says so on the page.
 
 To test against your computer instead of the live site, start the site with `npm run dev -- --ip 0.0.0.0`, then use your computer's address:
 
@@ -99,6 +109,7 @@ SITE_URL=http://192.168.1.20:8787 pio run -e local -t upload
 | --- | --- |
 | Scanner TX, RX | D1, D3 |
 | Distance sensor (VL53L4CX) SDA, SCL, GPIO | D4, D5, D0 |
+| Photo button, optional: one side to the pin, the other to GND | D2 |
 | Buzzer | D6 |
 | Light strip data | D7 |
 

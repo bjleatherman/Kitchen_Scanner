@@ -26,6 +26,7 @@ struct Job {
   camera::Photo photo;
   int64_t scannedAt;  // microseconds since start
   bool photoOnly = false;  // the site already has the scan
+  camera::Photo barcodeSide = {};
 };
 
 QueueHandle_t jobs, results, settingsBox;
@@ -81,6 +82,13 @@ int postJson(const char *path, const JsonDocument &body, JsonDocument &reply) {
                  text.length(), &reply);
 }
 
+ScanGate::PhotoStart photoStartFor(const char *name) {
+  if (!strcmp(name, "shake")) return ScanGate::PhotoStart::Shake;
+  if (!strcmp(name, "hold")) return ScanGate::PhotoStart::Hold;
+  if (!strcmp(name, "button")) return ScanGate::PhotoStart::ButtonOnly;
+  return ScanGate::PhotoStart::Automatic;
+}
+
 void checkIn() {
   JsonDocument body, reply;
   body["firmware"] = firmware_version::FOR_SITE;
@@ -95,6 +103,7 @@ void checkIn() {
   s.gate.cooldownMs = (reply["cooldown_s"] | 10) * 1000;
   s.gate.presentMm = reply["present_mm"] | 120;
   s.gate.photoAfterMs = reply["photo_after_ms"] | 2000;
+  s.gate.photoStart = photoStartFor(reply["photo_start"] | "auto");
   s.sound = reply["sound"] | true;
   s.turnMs = reply["turn_ms"] | 5000;
   xQueueOverwrite(settingsBox, &s);
@@ -129,16 +138,16 @@ int untilAnswered(Send send, const Job *tellAbout, int maxTries = INT_MAX) {
   }
 }
 
-void sendJobPhoto(const Job &job) {
-  const String path = String("/api/device/scans/") + job.id.c_str() + "/photo";
+void sendJobPhoto(const Job &job, const camera::Photo &photo, const char *kind = "/photo") {
+  const String path = String("/api/device/scans/") + job.id.c_str() + kind;
   // Give up on a photo after a while, so it cannot hold up the scans behind it.
   const int status = untilAnswered(
-      [&] { return request("PUT", path, "image/jpeg", job.photo.jpeg, job.photo.size, nullptr); }, nullptr, 5);
+      [&] { return request("PUT", path, "image/jpeg", photo.jpeg, photo.size, nullptr); }, nullptr, 5);
   if (status != 204) log_w("Site did not take the photo: %d", status);
 }
 
 void send(const Job &job) {
-  if (job.photoOnly) return sendJobPhoto(job);
+  if (job.photoOnly) return sendJobPhoto(job, job.photo);
   JsonDocument reply;
   const int status = untilAnswered(
       [&] {
@@ -162,7 +171,10 @@ void send(const Job &job) {
   const bool wanted = reply["want_photo"] | false;
   const bool justNow = esp_timer_get_time() - job.scannedAt < ASK_WITHIN_US;
   report(job, eventFor(reply["result"] | "failed"), wanted && !job.photo.jpeg && justNow);
-  if (wanted && job.photo.jpeg) sendJobPhoto(job);
+  if (!wanted) return;
+  // The site starts reading both when the photo of the front arrives, so that one goes last.
+  if (job.barcodeSide.jpeg) sendJobPhoto(job, job.barcodeSide, "/barcode-photo");
+  if (job.photo.jpeg) sendJobPhoto(job, job.photo);
 }
 
 // Counts how often in a row the router turned the password down, until the first time it works.
@@ -185,6 +197,7 @@ void run(void *) {
     if (xQueueReceive(jobs, &job, pdMS_TO_TICKS(1000)) == pdTRUE) {
       send(*job);
       free(job->photo.jpeg);
+      free(job->barcodeSide.jpeg);
       delete job;
     }
     // The password was right when it was set up, so the router's has changed. Waiting won't help.
@@ -225,11 +238,12 @@ void begin() {
   xTaskCreatePinnedToCore(run, "uploader", 12 * 1024, nullptr, 1, nullptr, 0);
 }
 
-std::string submit(const std::string &code, camera::Photo photo, const std::string &replaces) {
-  Job *job = new Job{newId(), code, replaces, photo, esp_timer_get_time(), false};
+std::string submit(const std::string &code, camera::Photo photo, const std::string &replaces, camera::Photo barcodeSide) {
+  Job *job = new Job{newId(), code, replaces, photo, esp_timer_get_time(), false, barcodeSide};
   const std::string id = job->id;
   if (xQueueSend(jobs, &job, 0) == pdTRUE) return id;
   free(photo.jpeg);
+  free(barcodeSide.jpeg);
   delete job;
   return "";
 }

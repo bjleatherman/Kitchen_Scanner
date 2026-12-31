@@ -1,7 +1,7 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env as rawEnv } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { decrypt } from "../src/crypto";
+import { decrypt, encrypt } from "../src/crypto";
 import type { Env } from "../src/env";
 import worker from "../src/index";
 import testSite from "../src/test-site";
@@ -10,11 +10,12 @@ import { parseAnswer } from "../src/photo-reader/prompt";
 import { runScheduled } from "../src/scans";
 
 const ORIGIN = "http://localhost:8787";
+const MILK_KROGER = "0001111041700";
 const BEANS = "9506000134352";
 const JPEG = new Uint8Array([0xff, 0xd8, 1, 2, 3]);
 const READ = {
   brand: "Bush's Best", product: "Black Beans", variety: "Low Sodium", size: "15 oz (425 g)", pack_count: "",
-  category: "canned beans", other: "organic", unsure: "",
+  category: "canned beans", other: "organic", barcode: "", unsure: "",
 };
 const KEY = "sk-ant-api03-pretend-key-WXYZ";
 const NOTHING = { ...cleanReading({}), unsure: "Too blurry" };
@@ -23,6 +24,7 @@ let asked: { model: string; input: any }[];
 let gemma: () => unknown;
 let claude: () => Response;
 let claudeAsked: any[];
+let cartAdds: string[];
 let env: Env;
 let cookie: string;
 let token: string;
@@ -67,12 +69,17 @@ const photo = (id: string) =>
   call(`/api/device/scans/${id}/photo`, {
     method: "PUT", headers: { Authorization: `Bearer ${token}`, "Content-Length": String(JPEG.length) }, body: JPEG,
   });
+const barcodePhoto = (id: string, jpeg = new Uint8Array([0xff, 0xd8, 9])) =>
+  call(`/api/device/scans/${id}/barcode-photo`, {
+    method: "PUT", headers: { Authorization: `Bearer ${token}`, "Content-Length": String(jpeg.length) }, body: jpeg,
+  });
 const reading = (id: string) => env.DB.prepare("SELECT * FROM photo_readings WHERE scan_id = ?").bind(id).first<any>();
 
 beforeEach(async () => {
   address++;
   asked = [];
   claudeAsked = [];
+  cartAdds = [];
   gemma = () => chat(JSON.stringify(READ));
   claude = () => claudeSays(JSON.stringify({ ...READ, brand: "Claude's" }));
   const AI = { run: async (model: string, input: unknown) => (asked.push({ model, input }), gemma()) };
@@ -90,7 +97,11 @@ beforeEach(async () => {
       return claude();
     }
     if (url.pathname.endsWith("/token")) return Response.json({ access_token: "app", expires_in: 1800 });
-    if (url.host === "api.kroger.com") return Response.json({ data: [] });
+    if (url.pathname.endsWith("/cart/add")) return cartAdds.push(JSON.parse(String(init?.body)).items[0].upc), new Response(null, { status: 204 });
+    if (url.host === "api.kroger.com") {
+      const milk = { productId: MILK_KROGER, upc: MILK_KROGER, description: "Milk", items: [{ size: "1 gal" }] };
+      return Response.json({ data: url.searchParams.get("filter.productId") === MILK_KROGER ? [milk] : [] });
+    }
     return new Response("", { status: 404 }); // the name databases don't know anything here
   });
   cookie = "";
@@ -106,7 +117,7 @@ describe("an unknown item", () => {
     const first = await scan(BEANS, { age_ms: 60_000 });
     expect(first).toMatchObject({ result: "needs_you", want_photo: true });
     expect((await photo(first.id)).status).toBe(204);
-    expect(await reading(first.id)).toMatchObject({ state: "done", reader: "gemma-4 v1", tries: 1 });
+    expect(await reading(first.id)).toMatchObject({ state: "done", reader: "gemma-4 v2", tries: 1 });
     expect(asked[0]!.input.messages[1].content[0].image_url.url).toBe("data:image/jpeg;base64,/9gBAgM=");
     expect(await page("/")).toContain("Looks like Bush's Best Black Beans, Low Sodium, 15 oz (425 g)");
 
@@ -157,6 +168,80 @@ describe("an unknown item", () => {
   });
 });
 
+describe("a barcode the scanner couldn't read", () => {
+  const status = (id: string) => env.DB.prepare("SELECT status, gtin FROM scans WHERE id = ?").bind(id).first();
+  async function bothPhotos(barcode: string) {
+    gemma = () => chat(JSON.stringify({ ...READ, barcode }));
+    const { id } = await scan(null);
+    expect((await barcodePhoto(id)).status).toBe(204);
+    await photo(id);
+    return id;
+  }
+  const connectKroger = () => env.DB.prepare(
+    "INSERT INTO kroger_auth SELECT id, ?, ?, ?, 0, 0, NULL FROM households",
+  ).bind("x", "x", 0).run();
+
+  test("both photos go to the AI, front first, and both are shown with the number and its product", async () => {
+    const id = await bothPhotos("0 11110 41700 8");
+    const sent = asked[0]!.input.messages[1].content;
+    expect(sent.map((p: any) => p.image_url?.url)).toEqual(["data:image/jpeg;base64,/9gBAgM=", "data:image/jpeg;base64,/9gJ", undefined]);
+    const html = await page(`/scans/${id}`);
+    expect(html).toContain(`/scans/${id}/photo`);
+    expect(html).toContain(`/scans/${id}/barcode-photo`);
+    expect(html).toContain("<strong>Milk, 1 gal</strong>");
+    expect(html).toContain('value="011110417008"');
+    expect((await call(`/scans/${id}/barcode-photo`)).headers.get("Content-Type")).toBe("image/jpeg");
+    // The AI's number alone does nothing.
+    expect(await status(id)).toEqual({ status: "needs_you", gtin: null });
+    expect(cartAdds).toEqual([]);
+  });
+
+  test("once confirmed, it acts like a scan, and the photos go", async () => {
+    const id = await bothPhotos("011110417008");
+    await connectKroger();
+    const { household_id: h } = (await env.DB.prepare("SELECT household_id FROM kroger_auth").first<any>())!;
+    await env.DB.prepare("UPDATE kroger_auth SET access_token = ?, refresh_token = ?, expires_at = ?")
+      .bind(await encrypt(env, h, "t"), await encrypt(env, h, "t"), Date.now() + 1e6).run();
+    await post(`/scans/${id}/barcode`, { code: "011110417008", shown: "0011110417008" });
+    expect(await status(id)).toEqual({ status: "added", gtin: "0011110417008" });
+    expect(cartAdds).toEqual([MILK_KROGER]);
+    await post(`/scans/${id}/barcode`, { code: "011110417008", shown: "0011110417008" });
+    expect(cartAdds).toHaveLength(1);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM barcode_photos").first("n")).toBe(0);
+  });
+
+  test("a corrected number is looked up and shown before it is used", async () => {
+    const id = await bothPhotos("01111041700?");
+    expect(await page(`/scans/${id}`)).toContain("At least one digit is missing or wrong");
+    const wrong = await post(`/scans/${id}/barcode`, { code: "011110417007", shown: "" });
+    expect(wrong.headers.get("Location")).toBe(`/scans/${id}?code=011110417007#barcode`);
+    const fixed = await post(`/scans/${id}/barcode`, { code: "0 11110 41700 8", shown: "" });
+    expect(await status(id)).toEqual({ status: "needs_you", gtin: null });
+    expect(await page(fixed.headers.get("Location")!.replace("#barcode", ""))).toContain("<strong>Milk, 1 gal</strong>");
+  });
+
+  test("a number nobody knows is kept, so that what the person says is remembered for it", async () => {
+    const id = await bothPhotos(BEANS);
+    await post(`/scans/${id}/barcode`, { code: BEANS, shown: BEANS });
+    expect(await status(id)).toEqual({ status: "needs_you", gtin: BEANS });
+    await post(`/scans/${id}/details`, { ...READ, then: "list" });
+    await env.DB.prepare("UPDATE scans SET scanned_at = scanned_at - 60000").run(); // past the cooldown
+    expect(await scan(BEANS)).toMatchObject({ result: "added" });
+  });
+
+  test("its photo is dropped when the barcode is read after all, and follows the rules for photos", async () => {
+    const early = await bothPhotos("");
+    expect((await barcodePhoto(early, new Uint8Array([1, 2, 3]))).status).toBe(400);
+    await scan(BEANS, { replaces: early });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM barcode_photos").first("n")).toBe(0);
+    expect((await barcodePhoto("f".repeat(32))).status).toBe(404);
+    const old = await bothPhotos("");
+    await env.DB.prepare("UPDATE barcode_photos SET created_at = 1").run();
+    await runScheduled(env);
+    expect((await call(`/scans/${old}/barcode-photo`)).status).toBe(404);
+  });
+});
+
 describe("choosing models", () => {
   test("Claude is used only with a key, when Cloudflare fails or sees nothing", async () => {
     gemma = () => { throw new Error("you have used up your daily free allocation"); };
@@ -174,12 +259,12 @@ describe("choosing models", () => {
     const failed = await scan(null);
     await photo(failed.id);
     expect(claudeAsked[0]).toMatchObject({ key: `Bearer ${KEY}`, body: { model: "claude-haiku-5-5" } });
-    expect(await reading(failed.id)).toMatchObject({ state: "done", reader: "claude-haiku v1" });
+    expect(await reading(failed.id)).toMatchObject({ state: "done", reader: "claude-haiku v2" });
 
     gemma = () => chat(NOTHING); // already parsed, as some models return it
     const blank = await scan(null);
     await photo(blank.id);
-    expect(await reading(blank.id)).toMatchObject({ reader: "claude-haiku v1" });
+    expect(await reading(blank.id)).toMatchObject({ reader: "claude-haiku v2" });
   });
 
   test("after three failed tries a person can still type it in, or ask again", async () => {
@@ -211,11 +296,40 @@ describe("choosing models", () => {
   test("a household can't use more than its share in a day", async () => {
     const { id } = await scan(null);
     await photo(id);
-    await env.DB.prepare("UPDATE photo_readings SET tries = 60").run();
+    await env.DB.prepare("UPDATE photo_counts SET photos = 60").run();
     const next = await scan(null);
     expect((await photo(next.id)).status).toBe(204);
     expect(asked).toHaveLength(1);
     expect(await page(`/scans/${next.id}`)).toContain("What is it?");
+  });
+
+  test("dealing with a scan doesn't give its reading back", async () => {
+    const photos = () => env.DB.prepare("SELECT photos FROM photo_counts").first("photos");
+    const { id } = await scan(null);
+    await photo(id);
+    await env.DB.prepare("UPDATE photo_counts SET photos = 59").run();
+    const second = await scan(null);
+    await photo(second.id);
+    expect(asked).toHaveLength(2);
+    await env.DB.prepare("DELETE FROM photo_readings").run();
+    const third = await scan(null);
+    await photo(third.id);
+    expect(asked).toHaveLength(2);
+    expect(await photos()).toBe(60);
+    // A new day starts over.
+    await env.DB.prepare("UPDATE photo_counts SET day = day - 1").run();
+    await photo((await scan(null)).id);
+    expect(asked).toHaveLength(3);
+    expect(await photos()).toBe(1);
+  });
+
+  test("a try by the 5-minute job counts too, even past the limit", async () => {
+    gemma = () => { throw new Error("down"); };
+    await photo((await scan(null)).id);
+    await env.DB.prepare("UPDATE photo_counts SET photos = 60").run();
+    await env.DB.prepare("UPDATE photo_readings SET updated_at = updated_at - 600000").run();
+    await runScheduled(env);
+    expect(await env.DB.prepare("SELECT photos FROM photo_counts").first("photos")).toBe(61);
   });
 
   test("a Claude answer that was cut off is not used", async () => {
@@ -263,11 +377,11 @@ describe("photo reading in Settings", () => {
 
   test("the chosen models are used in order, and Off reads nothing", async () => {
     await post("/settings/photos", { first: "claude-opus", backup: "gemma-4" }); // no key yet, so only the backup counts
-    expect(await readBy()).toBe("gemma-4 v1");
+    expect(await readBy()).toBe("gemma-4 v2");
     await addKey();
     await post("/settings/photos", { first: "claude-opus", backup: "gemma-4" });
     expect(await page("/settings")).toContain("Claude Opus 5.6, then Gemma 4");
-    expect(await readBy()).toBe("claude-opus v1");
+    expect(await readBy()).toBe("claude-opus v2");
     await post("/settings/photos", { first: "off", backup: "gemma-4" });
     expect(await readBy()).toBeNull();
     expect(await page("/settings/photos")).toMatch(/value="off" checked/);
@@ -278,7 +392,7 @@ describe("photo reading in Settings", () => {
     await post("/settings/photos", { first: "claude-opus", backup: "" });
     await post("/settings/photos/claude/remove");
     expect(await savedKey()).toBeNull();
-    expect(await readBy()).toBe("gemma-4 v1");
+    expect(await readBy()).toBe("gemma-4 v2");
   });
 
   test("running out of credits is shown until Claude answers again", async () => {
@@ -286,10 +400,10 @@ describe("photo reading in Settings", () => {
     await post("/settings/photos", { first: "claude-haiku", backup: "gemma-4" });
     claude = () => Response.json(
       { type: "error", error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API." } }, { status: 400 });
-    expect(await readBy()).toBe("gemma-4 v1");
+    expect(await readBy()).toBe("gemma-4 v2");
     expect(await page("/settings")).toContain("out of credits");
     claude = () => claudeSays(JSON.stringify(READ));
-    expect(await readBy()).toBe("claude-haiku v1");
+    expect(await readBy()).toBe("claude-haiku v2");
     expect(await page("/settings")).not.toContain("out of credits");
   });
 

@@ -1,16 +1,18 @@
 # Read barcodes with the camera
 
-A stopgap until the scanner module arrives. It needs only the XIAO ESP32-S3 Sense with its camera and antenna attached. The distance sensor, light strip and buzzer are used if they're connected, on the pins in [the setup guide](setup.md#5-a-scanner).
+The camera reads barcodes by itself until there's a scanner module, and backs the module up after that. It needs only the XIAO ESP32-S3 Sense with its camera and antenna attached. The distance sensor, light strip and buzzer are used if they're connected, on the pins in [the setup guide](setup.md#5-a-scanner).
 
 It reads:
 
-- **UPC-A, UPC-E and EAN**, upright or sideways, tilted up to about 10 degrees
+- **UPC-A, UPC-E and EAN**, at any angle
 - **GS1 Digital Link QR codes**, the main 2D replacement for UPC, at any angle
 - **GS1 DataMatrix**, the other 2D code in that changeover
 
 QR codes with no product number in them, such as links to a website, are ignored.
 
 It is slower and fussier than the module will be.
+
+**With the scanner module connected**, the same builds read with both. Once the module has read an item, the camera's reads of that item are ignored, so it isn't added twice. The camera still reads what the module can't. The lights stop blinking for each picture, and the automatic photo comes after 4 seconds instead of 6. The monitor says which one made each read. If the module is unplugged or stops answering, the camera carries on alone.
 
 **With the VL53L4CX distance sensor connected**, only an item held close counts, as in the finished scanner. The usual limit is 12 cm, which may be nearer than the camera can focus. If so, raise it under the scanner's settings on the site.
 
@@ -57,17 +59,21 @@ Each time `camera-bench` starts, it tests the lights and buzzer: green, then amb
 The monitor prints a line like this every 2 seconds:
 
 ```
-looking: 0.6 pictures/s, 1700 ms each (450 unpacking, 200 on UPCs, 700 on blurry ones), sharpness 210, focus fixed, camera 2640
+looking: 1.6 pictures/s, 560 ms to unpack one, 220 ms to search it, sharpness 210, focus fixed, camera 3660
 ```
 
+The numbers above are examples. One half of the processor unpacks a picture while the other half searches the one before it. The board first finds where the bars are, turns that part upright, and reads only that.
+
 When nothing else reads, the board tries to work out a blurry UPC-A by finding the code that would look like the picture if it were blurred. It copes with blur of about one thin bar, and would rather read nothing than guess, so a finger over the bars or strong glare stops it. It has been checked on two real pictures and on simulated ones, not yet on the board.
+
+A barcode counts from a single picture when all of it looks like the code that was read. Then the monitor says `sure`. Otherwise a second picture has to agree.
 
 The line below it shows the distance sensor's reading, or says there isn't one.
 
 1. Join the Wi-Fi network **Kitchen Camera** on your phone, with the password the monitor shows every 10 seconds. It stays the same after a restart. Stay connected if the phone warns that it has no internet.
 2. Open <http://192.168.4.1>.
 3. In bright light, hold a package still about 25 cm from the camera, then slowly bring it closer. Watch where the bars look sharpest. Sharpness is only comparable for the same package.
-4. A read shows up as `READ 0011110417008 (striped code)`, on the phone too.
+4. A read shows up as `READ 0011110417008 (sure)`, on the phone too. With the distance sensor connected, the line below it says how long it took, such as `took 1.1 s from coming close, 2 pictures`. The `camera` and `camera-test` builds print that line too.
 
 **When to hold still:** the lights blink off for a moment, and `camera-bench` ticks, right after each picture is taken. Move the package just after a blink, then hold it still until the next one. The lights also turn blue one by one. When all 8 are blue, after 6 seconds, it double-clicks and takes a photo to send to the site. It keeps trying to read before and after that.
 
@@ -108,4 +114,4 @@ If the light strip isn't connected, the board's own small light stands in for it
 
 To switch between the test and live sites, upload the other build, hold **BOOT** for 3 seconds, and pair again with a code from that site.
 
-The same barcode is ignored for 10 seconds, as usual. With the distance sensor, an item held close for 6 seconds without a readable barcode is sent as a photo, for you to sort out on the site.
+The same barcode is ignored for 10 seconds, as usual. With the distance sensor, an item held close for 6 seconds without a readable barcode is sent as a photo, for you to sort out on the site. The scanner's page can change [what starts a photo](photo-reading.md#when-the-barcode-cant-be-read).

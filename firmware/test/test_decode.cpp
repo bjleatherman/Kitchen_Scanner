@@ -83,6 +83,18 @@ static std::string upcBars(const std::string &digits) {
   return bars + "101";
 }
 
+static std::string eanBars(const std::string &digits) {
+  static const int SECOND[] = {0, 11, 13, 14, 19, 25, 28, 21, 22, 26};  // which left digits use the second style
+  std::string bars = upcBars(digits.substr(1));
+  for (int i = 0; i < 6; i++) {
+    if (!(SECOND[digits[0] - '0'] >> (5 - i) & 1)) continue;
+    std::string digit = bars.substr(3 + 7 * i, 7);
+    for (char &c : digit) c = c == '0' ? '1' : '0';
+    bars.replace(3 + 7 * i, 7, std::string(digit.rbegin(), digit.rend()));
+  }
+  return bars;
+}
+
 static Picture upc(const std::string &digits, double ppm, double degrees, double blur) {
   const std::string bars = upcBars(digits);
   return draw(800, 600, 95, 70, [&](double x, double) { return bars[int(x)] == '1'; }, ppm, degrees, blur, 5);
@@ -149,6 +161,39 @@ int main(int argc, char **) {
   }
   const Picture product = square(GS1_QR, 6, 0, .3);
   check(decode::setupCode(product.pixels.data(), product.width, product.height, product.width).empty(), "a product QR is not for setup");
+
+  // A whole picture: the code is found wherever it is and however it is turned.
+  const auto search = [](const Picture &p) {
+    std::vector<uint8_t> half(p.width / 2 * (p.height / 2));
+    for (int y = 0; y < p.height / 2; y++) {
+      for (int x = 0; x < p.width / 2; x++) {
+        const uint8_t *a = &p.pixels[2 * y * p.width + 2 * x], *b = a + p.width;
+        half[y * (p.width / 2) + x] = (a[0] + a[1] + b[0] + b[1]) / 4;
+      }
+    }
+    return decode::search(p.pixels.data(), half.data(), p.width, p.height, 0);
+  };
+  const auto striped = [&](const std::string &bars, double ppm, double degrees, double blur) {
+    return search(draw(1600, 1200, 95, 70, [&](double x, double) { return bars[int(x)] == '1'; }, ppm, degrees, blur, 5));
+  };
+  for (const double degrees : {0., 33., 77., 90., 141., 200., 290.}) {
+    const auto read = striped(code, 3, degrees, .3);
+    check(read.gtin == "0769344000786" && read.sure, "UPC-A at any angle, sure from one picture");
+  }
+  check(striped(code, 1.6, 50, .2).gtin == "0769344000786", "a small UPC-A");
+  check(striped(code, 6, 130, .8).gtin == "0769344000786", "a blurry UPC-A at an angle");
+  const auto ean = striped(eanBars("4006381333931"), 3, 25, .3);
+  check(ean.gtin == "4006381333931" && ean.sure, "EAN-13 at an angle, sure from one picture");
+  check(striped(covered, 4, 20, .3).gtin.empty(), "bars hidden by a finger, whole picture");
+  check(search(square(GS1_QR, 4, 30, .25)).gtin == gtin, "GS1 QR in a whole picture");
+  check(search(square(GS1_DATAMATRIX, 5, 60, .25)).gtin == gtin, "GS1 DataMatrix in a whole picture");
+  {  // The bars say one thing and the other reader another.
+    const Picture p = draw(1600, 1200, 95, 70, [&](double x, double) { return code[int(x)] == '1'; }, 4, 0, .3, 5);
+    const auto strips = find_codes::cut(p.pixels.data(), p.width, p.height, {800, 600, 0, 560, 240, 0});
+    const float from = 280 - 47.5f * 4, to = 280 + 47.5f * 4;
+    check(blurry::check(strips, 769344000786, from, to, 5, strips.count - 5) == blurry::Opinion::Agree, "a second opinion agrees");
+    check(blurry::check(strips, 769844000781, from, to, 5, strips.count - 5) == blurry::Opinion::Disagree, "a second opinion disagrees");
+  }
 
   if (argc > 1) {  // any argument: how much blur is too much, and how often a read is wrong
     std::mt19937 random(2);

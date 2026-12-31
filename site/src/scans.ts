@@ -1,9 +1,10 @@
-import { isStoreWeighed, krogerId, parseBarcode } from "./barcode";
+import { isStoreWeighed, parseBarcode } from "./barcode";
+import { ASK_AGAIN_AFTER, askKroger, fillInName, fillInPicture } from "./catalog";
 import { newId } from "./crypto";
 import { DAY, MINUTE, type Env } from "./env";
-import { addToCart, findExact, krogerConfigured, KrogerUnavailable, type KrogerProduct } from "./kroger";
-import { lookUpName } from "./names";
+import { addToCart, fillInProducts, krogerConfigured, KrogerUnavailable, type KrogerProduct } from "./kroger";
 import { fullName, retryReadings, type Reading } from "./photo-reader";
+import { keepScanPhoto } from "./pictures";
 import type { Scanner } from "./scanners";
 import { forgetOldStock, getStore } from "./stock";
 
@@ -103,13 +104,15 @@ export async function receiveScan(env: Env, scanner: Scanner, input: NewScan): P
   return (await getScan(env, household, input.id))!;
 }
 
-const PHOTO_TABLES = ["scan_photos", "photo_readings"];
+const PHOTO_TABLES = ["scan_photos", "barcode_photos", "photo_readings"];
 
+/** Keeps the photo of the front, and drops the one of the barcode, which has been read now. */
 const movePhoto = (env: Env, household: string, from: string, to: string) =>
-  env.DB.batch(
-    PHOTO_TABLES.map((t) =>
+  env.DB.batch([
+    ...["scan_photos", "photo_readings"].map((t) =>
       env.DB.prepare(`UPDATE ${t} SET scan_id = ? WHERE household_id = ? AND scan_id = ?`).bind(to, household, from)),
-  );
+    env.DB.prepare("DELETE FROM barcode_photos WHERE household_id = ? AND scan_id = ?").bind(household, from),
+  ]);
 
 /**
  * Whether the scanner should ask the person to show the front of the package. Not if the barcode
@@ -179,27 +182,18 @@ async function decide(env: Env, household: string, gtin: string): Promise<Outcom
   }
   if (!krogerConfigured(env)) return { status: "needs_you", detail: "Kroger is not set up yet" };
   // Kroger already said no recently. Ask again after a week, in case it has been added since.
-  if (item.kroger_checked_at && item.kroger_checked_at > now - 7 * DAY) {
+  if (item.kroger_checked_at && item.kroger_checked_at > now - ASK_AGAIN_AFTER) {
     return { status: "needs_you", detail: "Kroger does not know this barcode" };
   }
 
   let product: KrogerProduct | null;
   try {
-    product = await findExact(env, krogerId(gtin));
+    product = await askKroger(env, gtin);
   } catch (e) {
     if (e instanceof KrogerUnavailable) return { status: "queued", detail: e.message };
     throw e;
   }
-  if (!product) {
-    await env.DB.prepare("UPDATE catalog SET kroger_checked_at = ? WHERE gtin = ?").bind(now, gtin).run();
-    return { status: "needs_you", detail: "Kroger does not know this barcode" };
-  }
-  await env.DB.prepare(
-    `UPDATE catalog SET kroger_id = ?, name = ?, brand = ?, size = ?, image_url = ?, source = 'kroger',
-       kroger_checked_at = ? WHERE gtin = ?`,
-  )
-    .bind(product.id, product.name, product.brand, product.size, product.imageUrl, now, gtin)
-    .run();
+  if (!product) return { status: "needs_you", detail: "Kroger does not know this barcode" };
   return add(env, household, product);
 }
 
@@ -227,28 +221,6 @@ export async function setItemProduct(env: Env, household: string, gtin: string, 
   ]);
 }
 
-/** Fills in a name from the backup databases. Runs after the board has had its answer. */
-export async function fillInName(env: Env, gtin: string): Promise<void> {
-  if (isStoreWeighed(gtin)) return;
-  const item = await env.DB.prepare("SELECT name, names_checked_at FROM catalog WHERE gtin = ?")
-    .bind(gtin)
-    .first<{ name: string | null; names_checked_at: number | null }>();
-  if (!item || item.name || item.names_checked_at) return;
-  const { match, answered } = await lookUpName(gtin);
-  if (match) {
-    await env.DB.prepare(
-      `UPDATE catalog SET name = ?, brand = ?, size = ?, image_url = ?, source = ?, names_checked_at = ?
-       WHERE gtin = ? AND name IS NULL`,
-    )
-      .bind(match.name, match.brand, match.size, match.imageUrl, match.source, Date.now(), gtin)
-      .run();
-  } else if (answered) {
-    await env.DB.prepare("UPDATE catalog SET names_checked_at = ? WHERE gtin = ?")
-      .bind(Date.now(), gtin)
-      .run();
-  }
-}
-
 // ---- Things a person does on the site ----
 
 /**
@@ -273,7 +245,10 @@ async function claim(
 
 async function settle(env: Env, household: string, ids: string[], outcome: Outcome): Promise<void> {
   for (const id of ids) await finish(env, household, id, outcome);
-  if (outcome.status === "added" || outcome.status === "listed") await deletePhotos(env, household, ids);
+  if (outcome.status === "added" || outcome.status === "listed") {
+    for (const id of ids) await keepScanPhoto(env, household, id);
+    await deletePhotos(env, household, ids);
+  }
 }
 
 async function deletePhotos(env: Env, household: string, ids: string[]): Promise<void> {
@@ -294,6 +269,16 @@ export async function pickProduct(env: Env, scan: Scan, p: Picked) {
   if (scan.gtin) await setItemProduct(env, household, scan.gtin, p);
   const ids = await claimWaiting(env, scan);
   if (ids.length) await settle(env, household, ids, await add(env, household, p, ids.length));
+}
+
+/** Gives a scan the barcode that a person read off its picture, and then treats it like any other scan. */
+export async function useBarcode(env: Env, scan: Scan, gtin: string) {
+  const household = scan.household_id;
+  if (scan.gtin) return;
+  const ids = await claim(env, household, { id: scan.id }, ["needs_you"]);
+  if (!ids.length) return;
+  await env.DB.prepare("UPDATE scans SET gtin = ? WHERE household_id = ? AND id = ?").bind(gtin, household, scan.id).run();
+  await settle(env, household, ids, await decide(env, household, gtin));
 }
 
 /** Saves what a person says an item is, so that the same barcode is known from now on. */
@@ -343,7 +328,7 @@ export async function confirmInCart(env: Env, scan: Scan) {
 
 const DISMISSIBLE: ScanStatus[] = ["needs_you", "failed", "check_cart", "queued"];
 
-/** The photo stays for an hour, so that this can be undone. */
+/** The photo stays for at least an hour, so that this can be undone. */
 export async function dismissScan(env: Env, scan: Scan): Promise<boolean> {
   const done = await env.DB.prepare(
     `UPDATE scans SET status = 'dismissed', updated_at = ?
@@ -376,7 +361,9 @@ export async function addListEntry(env: Env, household: string, name: string): P
 
 // ---- Runs every 5 minutes, for all households ----
 
-export async function runScheduled(env: Env): Promise<void> {
+export const onTheHour = (event: ScheduledController) => new Date(event.scheduledTime).getUTCMinutes() === 0;
+
+export async function runScheduled(env: Env, cleanUp = true): Promise<void> {
   const now = Date.now();
   await env.DB.batch([
     // The cart request may have gone out before the scan was cut off, so ask a person.
@@ -388,21 +375,6 @@ export async function runScheduled(env: Env): Promise<void> {
       `UPDATE scans SET status = 'failed', detail = 'Kroger was unavailable for a day', updated_at = ?
        WHERE status = 'queued' AND received_at < ?`,
     ).bind(now, now - DAY),
-    env.DB.prepare("DELETE FROM scan_photos WHERE created_at < ?").bind(now - 30 * DAY),
-    env.DB.prepare(
-      `DELETE FROM scan_photos WHERE created_at < ? AND EXISTS (SELECT 1 FROM scans s
-         WHERE s.household_id = scan_photos.household_id AND s.id = scan_photos.scan_id
-           AND s.status = 'dismissed' AND s.updated_at < ?)`,
-    ).bind(now - HOUR, now - HOUR),
-    // A reading is of no use once its photo is gone.
-    env.DB.prepare(
-      `DELETE FROM photo_readings WHERE NOT EXISTS (SELECT 1 FROM scan_photos p
-         WHERE p.household_id = photo_readings.household_id AND p.scan_id = photo_readings.scan_id)`,
-    ),
-    env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now),
-    env.DB.prepare("DELETE FROM invites WHERE expires_at < ?").bind(now),
-    env.DB.prepare("DELETE FROM pairing_codes WHERE expires_at < ?").bind(now),
-    forgetOldStock(env),
   ]);
 
   // Longest untouched first, so one household's backlog cannot starve the others.
@@ -417,11 +389,44 @@ export async function runScheduled(env: Env): Promise<void> {
     }
   }
 
+  // INDEXED BY, because these are usually empty and any other plan reads whole tables.
   const nameless = await env.DB.prepare(
-    `SELECT DISTINCT c.gtin FROM scans s JOIN catalog c ON c.gtin = s.gtin
-     WHERE s.status = 'needs_you' AND c.name IS NULL AND c.names_checked_at IS NULL LIMIT 3`,
+    `SELECT gtin FROM catalog c INDEXED BY catalog_nameless WHERE name IS NULL AND names_checked_at IS NULL
+       AND EXISTS (SELECT 1 FROM scans s WHERE s.status = 'needs_you' AND s.gtin = c.gtin) LIMIT 3`,
   ).all<{ gtin: string }>();
   for (const { gtin } of nameless.results) await fillInName(env, gtin);
 
+  // In random order, so that a few that can't be answered don't hold up the rest.
+  const unseen = await env.DB.prepare(
+    `SELECT gtin FROM catalog INDEXED BY catalog_unseen
+     WHERE name IS NOT NULL AND image_url IS NULL AND pictures_checked_at IS NULL ORDER BY random() LIMIT 2`,
+  ).all<{ gtin: string }>();
+  for (const { gtin } of unseen.results) await fillInPicture(env, gtin);
+
   await retryReadings(env);
+  if (cleanUp) await tidyUp(env, now);
+}
+
+/** Runs once an hour, because it reads whole tables. */
+async function tidyUp(env: Env, now: number): Promise<void> {
+  await env.DB.batch([
+    ...["scan_photos", "barcode_photos"].flatMap((t) => [
+      env.DB.prepare(`DELETE FROM ${t} WHERE created_at < ?`).bind(now - 30 * DAY),
+      env.DB.prepare(
+        `DELETE FROM ${t} WHERE created_at < ? AND EXISTS (SELECT 1 FROM scans s
+           WHERE s.household_id = ${t}.household_id AND s.id = ${t}.scan_id
+             AND s.status = 'dismissed' AND s.updated_at < ?)`,
+      ).bind(now - HOUR, now - HOUR),
+    ]),
+    // A reading is of no use once its photo is gone.
+    env.DB.prepare(
+      `DELETE FROM photo_readings WHERE NOT EXISTS (SELECT 1 FROM scan_photos p
+         WHERE p.household_id = photo_readings.household_id AND p.scan_id = photo_readings.scan_id)`,
+    ),
+    env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now),
+    env.DB.prepare("DELETE FROM invites WHERE expires_at < ?").bind(now),
+    env.DB.prepare("DELETE FROM pairing_codes WHERE expires_at < ?").bind(now),
+    forgetOldStock(env),
+  ]);
+  await fillInProducts(env);
 }

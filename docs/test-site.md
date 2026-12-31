@@ -14,6 +14,7 @@ The pretend scanner pairs with a real pairing code and uses the same [messages](
 - An item with no readable barcode, with its photo, and its barcode reading a moment later
 - Scans sent late because Wi-Fi was down, and the same scan sent twice
 - Stock: choose a pretend store in Settings. Each sample item then has a different answer, such as low, out of stock, no delivery, or not sold there
+- No match at Kroger: search for a longer name, such as `Fancy Black Beans`, to get similar items
 - Kroger trouble: search down, no clear answer, item refused, signed out
 
 **Compare photo readers**, at the top of the Simulate page, gives one photo to several AI models and shows what each one read, how long it took and what it cost. See [photo-reading.md](photo-reading.md).

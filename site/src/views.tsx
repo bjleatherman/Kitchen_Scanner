@@ -1,9 +1,9 @@
 import type { Child, FC } from "hono/jsx";
 import { describeFirmware } from "./firmware";
 import type { KrogerProduct, KrogerStore, StoreStock } from "./kroger";
-import { fullName, isReady, MODELS, sawProduct, type Ai, type Reading } from "./photo-reader";
+import { cleanReading, fullName, isReady, MODELS, sawProduct, type Ai, type Reading } from "./photo-reader";
 import type { Scan, ScanStatus } from "./scans";
-import type { Scanner } from "./scanners";
+import { isOnline, PHOTO_STARTS, type PhotoStart, type Scanner } from "./scanners";
 import { availability, type HouseholdStore, type StockMap } from "./stock";
 import { Button, Confirm, Icon, Thumb, Zoom, type IconName } from "./ui";
 
@@ -31,16 +31,57 @@ const STATUS: Record<ScanStatus, { label: string; icon: IconName; tone: string }
   dismissed: { label: "Dismissed", icon: "cross", tone: "dim" },
 };
 
-export type ScanRow = Scan & {
-  item_name: string | null;
+/** What is known about an item or product, from Kroger, the backup databases and the household. */
+export interface Known {
   /** The household's own details, as JSON. */
   details: string | null;
+  /** The product to buy, if one was chosen or already sent. */
+  product_id: string | null;
+  /** Kroger's exact match for the barcode. */
+  kroger_id: string | null;
+  kroger_size: string | null;
+  database_size: string | null;
+  /** Kroger's picture, the household's own, or one from a backup database. */
   image_url: string | null;
+}
+
+/** For the pages about a single item. */
+export interface KnownWell extends Known {
+  gtin: string | null;
+  source: string | null;
+  database_brand: string | null;
+  kroger_picture: string | null;
+}
+
+/** The details to start from in a form: the household's own, filled up from the databases. */
+export function detailsOf(k: Pick<KnownWell, "details" | "database_brand" | "database_size">): Reading {
+  const own = k.details ? (JSON.parse(k.details) as Reading) : null;
+  return cleanReading({ brand: k.database_brand, ...own, size: own?.size || k.database_size });
+}
+
+/** Flavor or kind, size and pack, leaving out whatever the name already says. */
+function about(k: Known, name: string | null): string {
+  const own = k.details ? (JSON.parse(k.details) as Reading) : null;
+  // The details describe what was scanned, which isn't always what gets bought in its place.
+  const same = !k.product_id || k.product_id === k.kroger_id;
+  const parts = [
+    same && own?.variety,
+    same ? k.kroger_size || own?.size || k.database_size : k.kroger_size,
+    same && own?.pack_count && `pack of ${own.pack_count}`,
+  ];
+  return parts.filter((p) => p && !name?.toLowerCase().includes(p.toLowerCase())).join(" · ");
+}
+
+export type ScanRow = Scan & KnownWell & {
+  item_name: string | null;
+  database_name: string | null;
   /** The scan that holds the photo, which can be an earlier one of the same barcode. */
   photo_id: string | null;
   /** "stuck" means that the last try failed, and there will be another. */
   reading_state: "waiting" | "stuck" | "done" | "failed" | null;
   reading_problem: string | null;
+  /** 1 if there is also a picture of the barcode that couldn't be read. */
+  barcode_photo: number;
   reading: string | null;
 };
 
@@ -77,6 +118,7 @@ const Waiting: FC<{ scan: ScanRow; clock: Clock }> = ({ scan: s, clock }) => (
       <div class="grow">
         <Status status={s.status} />
         <strong>{guess(s) ?? nameOf(s)}</strong>
+        {knownName(s) && about(s, knownName(s)) && <small>{about(s, knownName(s))}</small>}
         <small>{clock.day(s.scanned_at)}, {clock.time(s.scanned_at)}{s.detail ? ` · ${s.detail}` : ""}</small>
       </div>
     </div>
@@ -111,6 +153,7 @@ const Recent: FC<HomeData & { clock: Clock }> = ({ recent: scans, store, stock, 
               const inside = (
                 <>
                   <strong>{nameOf(s)}</strong>
+                  {about(s, nameOf(s)) && <small>{about(s, nameOf(s))}</small>}
                   <Status status={s.status} />
                   {hasTrouble(s) && <Stock stock={stock.get(s.product_id!)} store={store!} />}
                   {s.detail && <small>{s.detail}</small>}
@@ -166,7 +209,7 @@ const needsSetup = (d: HomeData) =>
   !d.scanners.length || d.kroger === "disconnected" || !(d.attention.length || d.recent.length);
 
 export const Summary: FC<HomeData> = (d) => {
-  if (needsSetup(d) && !d.inCart && !d.attention.length) return <>Three steps, and only once.</>;
+  if (needsSetup(d) && !d.inCart && !d.attention.length) return <>A few steps, and only once.</>;
   const online = d.scanners.filter(isOnline).length;
   return (
     <ul class="chips">
@@ -201,11 +244,17 @@ export const Scans: FC<HomeData & { clock: Clock }> = (d) => (
             <Button action="/kroger/connect" label="Connect Kroger" />
           </Step>
         )}
-        <Step n={d.kroger === "not_set_up" ? 1 : 2} done={d.scanners.length > 0} title="Add your scanner">
-          <small>Get a code here, then type it into the scanner's setup page.</small>
+        {d.kroger !== "not_set_up" && (
+          <Step n={2} done={d.store !== null} title="Choose your store">
+            <small>So that you see what's in stock there. You can also do this later.</small>
+            <a class="button quiet" href="/store">Choose your store</a>
+          </Step>
+        )}
+        <Step n={d.kroger === "not_set_up" ? 1 : 3} done={d.scanners.length > 0} title="Add your scanner">
+          <small>Your phone shows it a QR code with your Wi-Fi details.</small>
           <Button action="/scanners/new" label="Add a scanner" kind={d.kroger === "disconnected" ? "quiet" : undefined} />
         </Step>
-        <Step n={d.kroger === "not_set_up" ? 2 : 3} done={d.recent.length + d.attention.length > 0} title="Scan something you've used up">
+        <Step n={d.kroger === "not_set_up" ? 2 : 4} done={d.recent.length + d.attention.length > 0} title="Scan something you've used up">
           <small>Hold its barcode up to the scanner. It shows up here a moment later.</small>
         </Step>
       </ol>
@@ -229,6 +278,10 @@ interface PickerProps {
   error?: string;
   button: string;
   store: HouseholdStore | null;
+  /** The results aren't what was searched for, only close to it. */
+  similar: boolean;
+  /** Whether the choice also counts for the next time the barcode is scanned. */
+  remembered: boolean;
 }
 
 const Picker: FC<PickerProps & { title: string }> = (p) => (
@@ -241,7 +294,12 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
     {p.error && <p class="notice" role="status">{p.error}</p>}
     {p.query && !p.error && p.results.length === 0 && (
       <p class="empty">
-        {p.store ? <>Nothing found at {p.store.name}. Try fewer words, or <a href="/store">change your store</a>.</> : "Nothing found. Try fewer words."}
+        {p.store ? <>Nothing found at {p.store.name}, and nothing similar. Try other words, or <a href="/store">change your store</a>.</> : "Nothing found, and nothing similar. Try other words."}
+      </p>
+    )}
+    {p.similar && (
+      <p class="notice" role="status">
+        <span><strong>No match for “{p.query}”{p.store && ` at ${p.store.name}`}.</strong> These are similar, not the same.</span>
       </p>
     )}
     {p.results.length > 0 && (
@@ -258,6 +316,7 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
                 <span class="grow">
                   <strong>{r.name}</strong>
                   <small>{[r.brand, r.size].filter(Boolean).join(" · ")}</small>
+                  {p.similar && <span class="status warn"><Icon name="question" />Similar item</span>}
                   {p.store && <Stock stock={r.stock} store={p.store} />}
                 </span>
                 <span class="pick">{p.button}</span>
@@ -269,75 +328,164 @@ const Picker: FC<PickerProps & { title: string }> = (p) => (
     )}
     {p.results.length > 0 && (
       <p class="hint">
-        Check the size. That exact package is what gets bought.
+        {p.similar ? "Check the brand, the flavor or kind, and the size." : "Check the size."} That exact package is what gets bought
+        {p.similar && p.remembered ? ", also the next time you scan this." : "."}
         {p.store && ` Stock is for ${p.store.fulfillment} at ${p.store.name}.`}
       </p>
     )}
   </section>
 );
 
-const FIELDS: [name: Exclude<keyof Reading, "unsure">, label: string, hint?: string][] = [
+const FIELDS: [name: Exclude<keyof Reading, "unsure" | "barcode">, label: string][] = [
   ["brand", "Brand"],
   ["product", "Product"],
   ["variety", "Flavor or kind"],
-  ["size", "Size", "Check this against the package."],
+  ["size", "Size"],
   ["pack_count", "How many in the pack"],
   ["category", "Type"],
   ["other", "Also on the package"],
 ];
 
-/** Everything the photo says, for a person to correct and confirm. */
-const Details: FC<{ scan: ScanRow; reading: Reading | null; fromPhoto: boolean }> = ({ scan, reading, fromPhoto }) => (
-  <section>
-    <h2>{fromPhoto ? "What the photo says" : "What is it?"}</h2>
-    <form method="post" action={`/scans/${scan.id}/details`} class="card stack">
-      {fromPhoto && <small>Read by AI, so it can be wrong. Fix anything that isn't right.</small>}
-      {fromPhoto && reading?.unsure && <p class="unsure"><Icon name="question" />{reading.unsure}</p>}
-      <div class="fields">
-        {FIELDS.map(([name, label, hint]) => (
-          <label class={["brand", "product", "other"].includes(name) ? "whole" : undefined}>
-            {label}
-            <input name={name} value={reading?.[name] ?? ""} maxlength={300} inputmode={name === "pack_count" ? "numeric" : undefined} required={name === "product"} />
-            {hint && fromPhoto && <small>{hint}</small>}
-          </label>
-        ))}
-      </div>
-      <div class="actions">
-        <button name="then" value="list">Put on my list</button>
-        <button name="then" value="kroger" class="quiet">Find it at Kroger</button>
-      </div>
-      <small>{scan.gtin ? "This is remembered for the next time you scan it." : "There was no barcode, so this can't be remembered for next time."}</small>
+const Field: FC<{ field: (typeof FIELDS)[number]; reading: Reading; whole: boolean }> = ({ field: [name, label], reading, whole }) => (
+  <label class={whole ? "whole" : undefined}>
+    {label}
+    <input name={name} value={reading[name]} maxlength={300} autocomplete="off" inputmode={name === "pack_count" ? "numeric" : undefined} />
+  </label>
+);
+
+/**
+ * What an item is, for a person to correct and confirm. What is already known shows as one line,
+ * and only what has to be typed in shows as fields. Fields that are folded away are sent too.
+ */
+const Details: FC<{ scan: ScanRow; title: string; reading: Reading; fromPhoto: boolean; krogerFirst: boolean }> = ({ scan, title, reading, fromPhoto, krogerFirst }) => {
+  const known = sawProduct(reading);
+  const always = known ? [] : FIELDS.filter(([name]) => name === "brand" || name === "product");
+  const folded = FIELDS.filter((f) => !always.includes(f));
+  const more = [reading.category, reading.other].filter(Boolean).join(" · ");
+  const kroger = <button name="then" value="kroger" class={krogerFirst ? undefined : "quiet"}>Find it at Kroger</button>;
+  const list = <button name="then" value="list" class={krogerFirst ? "quiet" : undefined}>Put on my list</button>;
+  return (
+    <section id="details">
+      <h2>{title}</h2>
+      <form method="post" action={`/scans/${scan.id}/details`} class="card stack">
+        {known && (
+          <div>
+            <strong class="big">{fullName(reading)}</strong>
+            {more && <small>{more}</small>}
+          </div>
+        )}
+        {fromPhoto && reading.unsure && <p class="unsure"><Icon name="question" />{reading.unsure}</p>}
+        {always.length > 0 && <div class="fields">{always.map((f) => <Field field={f} reading={reading} whole />)}</div>}
+        <details class="confirm">
+          <summary>{known ? "Fix something" : "Add flavor, size and more"}</summary>
+          <div class="fields">
+            {folded.map((f) => <Field field={f} reading={reading} whole={["brand", "product", "other"].includes(f[0])} />)}
+          </div>
+        </details>
+        <div class="actions">{krogerFirst ? <>{kroger}{list}</> : <>{list}{kroger}</>}</div>
+        <small>
+          {fromPhoto && "Read by AI, so check it against the package. "}
+          {scan.gtin ? "This is remembered for the next time you scan it." : "Without its barcode number, this can't be remembered for next time."}
+        </small>
+      </form>
+    </section>
+  );
+};
+
+/** A barcode's number as the AI or a person read it. gtin is null if it can't be right. */
+export interface ReadNumber { digits: string; gtin: string | null; product: { name: string; size: string | null; image_url: string | null } | null }
+
+const BarcodeNumber: FC<{ scan: ScanRow; number: ReadNumber }> = ({ scan, number: { digits, gtin, product } }) => (
+  <section id="barcode">
+    <h2>Barcode number</h2>
+    <form method="post" action={`/scans/${scan.id}/barcode`} class="card stack">
+      {gtin && product && (
+        <div class="known">
+          <Thumb src={product.image_url} name={product.name} />
+          <p>This number is <strong>{[product.name, product.size].filter(Boolean).join(", ")}</strong>.</p>
+        </div>
+      )}
+      {gtin && !product && <p>No database knows this number.</p>}
+      {digits && !gtin && <p class="unsure"><Icon name="question" />At least one digit is missing or wrong.</p>}
+      <label>
+        Digits under the barcode
+        <input name="code" value={digits} inputmode="numeric" autocomplete="off" maxlength={30} required />
+        <small>{digits ? "These can be misread, so check each one against the picture." : "Type them in if you can read them."}</small>
+      </label>
+      <input type="hidden" name="shown" value={gtin ?? ""} />
+      <button class={gtin ? undefined : "quiet"}>{gtin ? "It's right, use it" : "Look it up"}</button>
+      {gtin && <small>Then it's treated as if the scanner had read it.</small>}
     </form>
   </section>
 );
 
-export const Identify: FC<{ scan: ScanRow; waiting: number; canRead: boolean; picker: PickerProps }> = ({ scan, waiting, canRead, picker }) => {
+const SOURCE_NAMES: Record<string, string> = { "images.openfoodfacts.org": "Open Food Facts" };
+
+/** Where an item's picture comes from, so that a wrong one can be judged. */
+const PictureFrom: FC<{ item: KnownWell }> = ({ item }) => {
+  const src = item.image_url;
+  if (!src) return null;
+  if (src === item.kroger_picture) return <small>Picture from Kroger</small>;
+  if (src.startsWith("/")) return <small>Your picture</small>;
+  const host = URL.canParse(src) ? new URL(src).host : "";
+  return <small>Picture from {SOURCE_NAMES[host] ?? "UPCitemdb"}. It may show another size or an older package.</small>;
+};
+
+/** Takes or chooses a picture on the phone. With scripts it's one button, and public/app.js sends the picture once it's chosen. */
+const AddPicture: FC<{ gtin: string; scan?: string; label?: string }> = ({ gtin, scan, label = "Add your own picture" }) => (
+  <form method="post" action={`/items/${gtin}/photo`} enctype="multipart/form-data" class="stack add-picture">
+    {scan && <input type="hidden" name="scan" value={scan} />}
+    <label>
+      <Icon name="camera" />
+      {label}
+      <input type="file" name="photo" accept="image/*" data-shrink="1000" data-send required />
+    </label>
+    <button class="quiet">Save picture</button>
+  </form>
+);
+
+export const Identify: FC<{ scan: ScanRow; waiting: number; number: ReadNumber; canRead: boolean; krogerFirst: boolean; picker: PickerProps }> = ({ scan, waiting, number, canRead, krogerFirst, picker }) => {
   const picture = pictureOf(scan);
   const saved = scan.details ? (JSON.parse(scan.details) as Reading) : null;
   const read = readingOf(scan);
   const seen = read && sawProduct(read) ? read : null;
   const reading = scan.reading_state === "waiting";
+  const fromPhoto = !saved && seen !== null;
+  const named = !scan.photo_id && !saved;
+  const askNumber = !scan.gtin && (scan.photo_id || scan.barcode_photo === 1);
   return (
     <div class="split">
       <div>
         <div class="card seen">
-          {picture && (
-            <Zoom src={picture} name={knownName(scan)}>
-              <img class="photo" src={picture} alt={scan.photo_id ? "Photo from your scanner" : ""} />
-            </Zoom>
+          {(picture || scan.barcode_photo === 1) && (
+            <div class="photos">
+              {picture && (
+                <Zoom src={picture} name={knownName(scan)}>
+                  <img class="photo" src={picture} alt={scan.photo_id ? "Photo from your scanner" : ""} />
+                </Zoom>
+              )}
+              {scan.barcode_photo === 1 && (
+                <Zoom src={`/scans/${scan.id}/barcode-photo`} name="the barcode">
+                  <img class="photo" src={`/scans/${scan.id}/barcode-photo`} alt="The barcode that couldn't be read" />
+                </Zoom>
+              )}
+            </div>
           )}
           <div>
             {scan.item_name && <strong>{scan.item_name}</strong>}
+            {about(scan, scan.item_name) && <small>{about(scan, scan.item_name)}</small>}
+            {!scan.photo_id && <PictureFrom item={scan} />}
             {scan.gtin
               ? <small>Barcode {scan.gtin}</small>
-              : <small>No barcode, so this choice can't be remembered for next time.</small>}
+              : <small>No barcode could be read.</small>}
             {scan.detail && scan.gtin && <small>{scan.detail}</small>}
-            {waiting > 1 && <p>Scanned {waiting} times. Picking a product adds {waiting}.</p>}
+            {waiting > 1 && <p class="warn">Scanned {waiting} times. Picking a product adds {waiting}.</p>}
           </div>
+          {!picture && scan.gtin && <AddPicture gtin={scan.gtin} scan={scan.id} />}
           {reading && <p class="waiting" data-reading={scan.photo_id}><span class="spinner" />Reading the photo. This takes a few seconds.</p>}
           {!reading && !seen && scan.reading_state && (
             <div>
-              <p>{scan.reading_state === "done" ? "The AI saw no product in the photo" : "The photo couldn't be read"}, so type in what you see.</p>
+              <p class="warn">{scan.reading_state === "done" ? "The AI saw no product in the photo" : "The photo couldn't be read"}, so type in what you see.</p>
               {scan.reading_problem && <small>{scan.reading_problem}</small>}
               {scan.reading_state === "stuck" && <small>It will be tried again by itself in about 5 minutes.</small>}
             </div>
@@ -348,22 +496,19 @@ export const Identify: FC<{ scan: ScanRow; waiting: number; canRead: boolean; pi
         </div>
       </div>
       <div>
-        {scan.photo_id || saved ? (
-          <Details scan={scan} reading={saved ?? seen} fromPhoto={!saved && seen !== null} />
-        ) : null}
-        <Picker {...picker} title="Find it at Kroger" />
-        {!scan.photo_id && !saved && (
-          <section>
-            <h2>Not from Kroger?</h2>
-            <form method="post" action={`/scans/${scan.id}/list`} class="inline">
-              <input type="hidden" name="flow" value="next" />
-              <input name="name" value={scan.item_name ?? ""} placeholder="Name of the item" aria-label="Name for your list" required />
-              <button class="quiet">Put on my list</button>
-            </form>
-            {scan.gtin && <p class="hint">Next time it goes straight onto your list.</p>}
-          </section>
-        )}
-        <Button action={`/scans/${scan.id}/dismiss`} label="Don't buy this one" kind="plain" fields={{ flow: "next" }} />
+        {askNumber && <BarcodeNumber scan={scan} number={number} />}
+        {/* When a database already named it, it only has to be picked. */}
+        {named && <Picker {...picker} title="Find it at Kroger" />}
+        <Details
+          scan={scan}
+          title={named ? "Not at Kroger?" : fromPhoto ? "What the photo says" : "What is it?"}
+          reading={saved || !seen ? { ...detailsOf(scan), product: saved?.product || scan.database_name || "" } : seen}
+          fromPhoto={fromPhoto}
+          krogerFirst={krogerFirst && !named}
+        />
+        {/* The button above starts the search, so there is nothing to show before that. */}
+        {!named && picker.query && <Picker {...picker} title="At Kroger" />}
+        <Button action={`/scans/${scan.id}/dismiss`} label="Dismiss" hint="Dismiss, and don't buy this one" kind="plain" fields={{ flow: "next" }} />
       </div>
     </div>
   );
@@ -371,7 +516,7 @@ export const Identify: FC<{ scan: ScanRow; waiting: number; canRead: boolean; pi
 
 // ---- Shopping list ----
 
-export interface ListRow { id: string; product_id: string | null; gtin: string | null; name: string; image_url: string | null; count: number }
+export interface ListRow extends Known { id: string; gtin: string | null; name: string; count: number }
 
 /** Says up front how much of the list can't be ordered. */
 const Missing: FC<{ sent: ListRow[]; store: HouseholdStore; stock: StockMap }> = ({ sent, store, stock }) => {
@@ -396,18 +541,24 @@ export const List: FC<{
         <>
           {store && <Missing sent={sent} store={store} stock={stock} />}
           <ul class="rows">
-            {sent.map((r) => (
-              <li>
-                <div class="item">
-                  <Thumb src={r.image_url} name={r.name} />
-                  <span class="grow">
-                    <strong>{r.name}</strong>
-                    {store && r.product_id && <Stock stock={stock.get(r.product_id)} store={store} />}
-                  </span>
-                  <span class="count">× {r.count}</span>
-                </div>
-              </li>
-            ))}
+            {sent.map((r) => {
+              const inside = (
+                <>
+                  <strong>{r.name}</strong>
+                  {about(r, r.name) && <small>{about(r, r.name)}</small>}
+                  {store && r.product_id && <Stock stock={stock.get(r.product_id)} store={store} />}
+                </>
+              );
+              return (
+                <li>
+                  <div class="item">
+                    <Thumb src={r.image_url} name={r.name} />
+                    {r.gtin ? <a class="grow cover" href={`/items/${r.gtin}`}>{inside}</a> : <span class="grow">{inside}</span>}
+                    {r.count > 1 && <span class="count">× {r.count}</span>}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
           <div class="actions">
             <a class="button" href="https://www.kroger.com/cart"><Icon name="cart" />Open Kroger cart</a>
@@ -422,7 +573,7 @@ export const List: FC<{
         </>
       )}
     </section>
-    <section>
+    <section id="elsewhere">
       <h2>Buy somewhere else</h2>
       <form method="post" action="/list" class="inline">
         <input name="name" placeholder="Add something" aria-label="Add something" autocomplete="off" enterkeyhint="done" maxlength={200} required />
@@ -431,14 +582,18 @@ export const List: FC<{
       {elsewhere.length > 0 ? (
         <ul class="rows">
           {elsewhere.map((r) => (
-            <li>
-              <form method="post" action={`/list/${r.id}/bought`}>
-                <button class="item tick" title="Got it">
+            <li class="item">
+              <form method="post" action={`/list/${r.id}/bought`} class="grow">
+                <button class="cover tick" title="Got it">
                   <span class="circle"><Icon name="check" /></span>
-                  <span class="grow">{r.name}</span>
+                  <span class="grow">
+                    {r.name}
+                    {about(r, r.name) && <small>{about(r, r.name)}</small>}
+                  </span>
                   {r.count > 1 && <span class="count">× {r.count}</span>}
                 </button>
               </form>
+              {r.image_url && <Thumb src={r.image_url} name={r.name} />}
             </li>
           ))}
         </ul>
@@ -450,16 +605,18 @@ export const List: FC<{
 
 // ---- Saved items ----
 
-export interface ItemRow {
+export interface ItemRow extends KnownWell {
   gtin: string;
   name: string | null;
-  source: string | null;
-  image_url: string | null;
+  /** 1 if the name comes from a database, and not from the household. */
+  database_named: number;
   buy_mode: "kroger" | "list";
   product_name: string | null;
   product_size: string | null;
-  product_id: string | null;
 }
+
+/** About the item itself, not the product that was picked to replace it. */
+const aboutScanned = (i: ItemRow) => about({ ...i, product_id: null, kroger_size: null }, i.name);
 
 export const Items: FC<{ items: ItemRow[] }> = ({ items }) =>
   items.length === 0 ? <p class="empty">Items appear here after their first scan.</p> : (
@@ -474,9 +631,10 @@ export const Items: FC<{ items: ItemRow[] }> = ({ items }) =>
               <Thumb src={i.image_url} name={i.name} />
               <a class="grow cover" href={`/items/${i.gtin}`}>
                 <strong>{i.name ?? `Barcode ${i.gtin}`}</strong>
+                {i.name && aboutScanned(i) && <small>{aboutScanned(i)}</small>}
                 {i.buy_mode === "list" ? <small>Goes on your own list</small>
                   : i.product_name
-                    ? <small>{[i.product_name === i.name ? "Buys this at Kroger" : `Buys ${i.product_name}`, i.product_size].filter(Boolean).join(", ")}</small>
+                    ? <small>{[i.product_name === i.name ? "Buys this at Kroger" : `Buys ${i.product_name}`, i.product_id !== i.kroger_id && i.product_size].filter(Boolean).join(", ")}</small>
                     : <span class="status warn"><Icon name="question" />No Kroger product yet</span>}
               </a>
               <Icon name="next" />
@@ -488,53 +646,94 @@ export const Items: FC<{ items: ItemRow[] }> = ({ items }) =>
     </>
   );
 
-export const EditItem: FC<{ item: ItemRow; stock: StockMap; picker: PickerProps }> = ({ item, stock, picker }) => (
-  <div class="split">
-    <form method="post" action={`/items/${item.gtin}`} class="card stack">
-      <label>Name<input name="name" value={item.name ?? ""} maxlength={200} required /></label>
-      <fieldset>
-        <legend>When it runs out</legend>
-        <label class="choice">
-          <input type="radio" name="buy_mode" value="kroger" checked={item.buy_mode === "kroger"} />
-          <Icon name="cart" />Add it to my Kroger cart
-        </label>
-        <label class="choice">
-          <input type="radio" name="buy_mode" value="list" checked={item.buy_mode === "list"} />
-          <Icon name="list" />Put it on my own list
-        </label>
-      </fieldset>
-      <button>Save</button>
-      <small>
-        Barcode {item.gtin}
-        {item.source === "openfoodfacts" && (
-          <><br />Name from <a href="https://openfoodfacts.org">Open Food Facts</a>, under the Open Database License</>
-        )}
-      </small>
-    </form>
-    <div>
-      {item.product_name && item.buy_mode === "kroger" && (
-        <section>
-          <h2>What gets bought</h2>
-          <div class="card item">
-            <Thumb src={item.image_url} name={item.product_name} />
-            <div class="grow">
-              <strong>{item.product_name}</strong>
-              {item.product_size && <small>{item.product_size}</small>}
-              {picker.store && item.product_id && <Stock stock={stock.get(item.product_id)} store={picker.store} />}
-            </div>
+export const EditItem: FC<{ item: ItemRow; stock: StockMap; picker: PickerProps }> = ({ item, stock, picker }) => {
+  const details = detailsOf(item);
+  const ownPicture = item.image_url?.startsWith("/");
+  const toCart = item.buy_mode === "kroger";
+  const bought = toCart ? item.product_name : item.name;
+  return (
+    <div class="split">
+      <div>
+        {item.image_url && (
+          <div class="card seen">
+            <Zoom src={item.image_url} name={item.name}><img class="photo" src={item.image_url} alt={item.name ?? ""} /></Zoom>
+            <PictureFrom item={item} />
+            {/* Kroger's pictures can be trusted. Others can be wrong or missing. */}
+            {!item.kroger_picture && (
+              <details class="confirm">
+                <summary>{ownPicture ? "Change or remove it" : "Use your own picture"}</summary>
+                <div class="actions">
+                  <AddPicture gtin={item.gtin} label="Choose a picture" />
+                  {ownPicture && <Button action={`/items/${item.gtin}/photo/remove`} label="Remove your picture" kind="plain" />}
+                </div>
+              </details>
+            )}
           </div>
+        )}
+        {bought && (
+          <section>
+            <h2>What gets bought</h2>
+            <div class="card item">
+              <Thumb src={item.image_url} name={bought} />
+              <div class="grow">
+                <strong>{bought}</strong>
+                {toCart
+                  ? item.product_size && <small>{item.product_size}</small>
+                  : <span class="status info"><Icon name="list" />Goes on your own list</span>}
+                {toCart && picker.store && item.product_id && <Stock stock={stock.get(item.product_id)} store={picker.store} />}
+              </div>
+            </div>
+          </section>
+        )}
+        <Picker {...picker} title={!toCart ? "Or buy it at Kroger" : item.product_name ? "Buy something else instead" : "Choose what to buy at Kroger"} />
+      </div>
+      <div>
+        <section>
+          <h2>About this item</h2>
+          <form method="post" action={`/items/${item.gtin}`} class="card stack">
+            <label>Name<input name="name" value={item.name ?? ""} maxlength={200} required /></label>
+            <div class="fields">
+              {FIELDS.filter(([name]) => ["variety", "size", "pack_count"].includes(name))
+                .map((f) => <Field field={f} reading={details} whole={f[0] === "variety"} />)}
+            </div>
+            <fieldset>
+              <legend>When it runs out</legend>
+              <label class="choice">
+                <input type="radio" name="buy_mode" value="kroger" checked={toCart} />
+                <Icon name="cart" />Add it to my Kroger cart
+              </label>
+              <label class="choice">
+                <input type="radio" name="buy_mode" value="list" checked={!toCart} />
+                <Icon name="list" />Put it on my own list
+              </label>
+            </fieldset>
+            <button>Save</button>
+            <small>
+              Barcode {item.gtin}
+              {item.database_named === 1 && item.source === "openfoodfacts" && (
+                <><br />Name from <a href="https://openfoodfacts.org">Open Food Facts</a>, under the Open Database License</>
+              )}
+            </small>
+          </form>
+          {!item.image_url && <AddPicture gtin={item.gtin} />}
         </section>
-      )}
-      <Picker {...picker} title={item.buy_mode === "list" ? "Or buy it at Kroger" : item.product_name ? "Buy something else instead" : "Choose what to buy at Kroger"} />
+      </div>
     </div>
+  );
+};
+
+// ---- When something is missing or broken ----
+
+export const Lost: FC<{ children: Child }> = ({ children }) => (
+  <div class="narrow card">
+    <p>{children}</p>
+    <a class="button" href="/">Go to your scans</a>
   </div>
 );
 
 // ---- Settings ----
 
-const isOnline = (s: Scanner) => s.last_seen !== null && Date.now() - s.last_seen < 12 * 60_000;
-
-const signal = (rssi: number) => (rssi >= -60 ? "strong" : rssi >= -72 ? "OK" : "weak");
+const signal = (rssi: number) => (rssi >= -60 ? "Strong" : rssi >= -72 ? "OK" : "Weak");
 
 export const Settings: FC<{
   scanners: Scanner[];
@@ -642,7 +841,7 @@ export const Settings: FC<{
               </div>
             </div>
             {members.length > 1 && (m.id === me
-              ? <Confirm label="Leave" question="You'll start over with an empty household. The scans, scanners and cart stay here." action={`/household/${m.id}/remove`} yes="Leave household" />
+              ? <Confirm label="Leave" question="You'll start over with an empty household. The scans and scanners stay here. A Kroger account or AI key that you added leaves with you." action={`/household/${m.id}/remove`} yes="Leave household" />
               : <Confirm label="Remove" question={`${m.name ?? m.email} will no longer see your scans or add to your cart.`} action={`/household/${m.id}/remove`} yes="Remove" />)}
           </li>
         ))}
@@ -805,6 +1004,13 @@ const Steps: FC<{ name: string; value: number; steps: number[]; show: (n: number
   </select>
 );
 
+const PHOTO_START_LABELS: Record<PhotoStart, string> = {
+  auto: "Automatically",
+  shake: "After I shake it 3 times",
+  hold: "When it's held in a hand",
+  button: "Only with the button",
+};
+
 const seconds = (n: number) => (n === 1 ? "1 second" : `${n} seconds`);
 
 const FirmwareStatus: FC<{ sent: string | null }> = ({ sent }) => {
@@ -827,8 +1033,18 @@ export const EditScanner: FC<{ scanner: Scanner; clock: Clock }> = ({ scanner: s
         <small>Lower it if the scanner reacts to things in the can.</small>
       </label>
       <label>
-        Take a photo if nothing reads after
-        <Steps name="photo_after_ms" value={s.settings.photo_after_ms} steps={[1000, 2000, 3000, 5000]} show={(n) => seconds(n / 1000)} />
+        When no barcode can be read, take a photo
+        <select name="photo_start">
+          {PHOTO_STARTS.map((p) => (
+            <option value={p} selected={p === s.settings.photo_start}>{PHOTO_START_LABELS[p]}</option>
+          ))}
+        </select>
+        <small>The scanner's photo button works in every case. The first three need the distance sensor.</small>
+      </label>
+      <label>
+        If automatic or held in a hand, wait
+        <Steps name="photo_after_ms" value={s.settings.photo_after_ms} steps={[1000, 2000, 3000, 5000, 8000]} show={(n) => seconds(n / 1000)} />
+        <small>At least 6 seconds on a scanner that reads barcodes with its camera, and at least 3 if held in a hand.</small>
       </label>
       <label>
         Time to turn an unknown item around
@@ -878,7 +1094,7 @@ export const PairingCode: FC<{ code: string; minutes: number; scanners: number }
       <button type="button" id="edit-wifi" class="button quiet">Change Wi-Fi details</button>
     </div>
     <p class="waiting" data-paired={String(scanners)} hidden><span class="spinner" />Waiting for your scanner. This page moves on by itself.</p>
-    <details id="by-hand" open>
+    <details id="by-hand" class="confirm" open>
       <summary>Type a code instead</summary>
       <div class="narrow">
         <div class="card ticket">
@@ -892,7 +1108,7 @@ export const PairingCode: FC<{ code: string; minutes: number; scanners: number }
         </ol>
       </div>
     </details>
-    <a class="button quiet" href="/settings">Done</a>
+    <a class="button quiet" href="/settings">Cancel</a>
     <script type="module" src="/pair.js" />
   </div>
 );

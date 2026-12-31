@@ -1,4 +1,7 @@
+import { parseBarcode } from "../barcode";
+import { lookUp } from "../catalog";
 import { DAY, MINUTE, type Env } from "../env";
+import { fromHex } from "../jpeg";
 import { claudeKeyProblem } from "./claude";
 import { MODELS } from "./models";
 import { loadAi, noteProblem, type Ai } from "./settings";
@@ -11,6 +14,7 @@ export { chooseReaders, isReady, loadAi, removeKey, saveClaudeKey, type Ai } fro
 /** A photo's request may only run on for 30 seconds after the scanner has its answer. */
 const ALL_TRIES_MS = 27_000;
 const ONE_TRY_MS = 18_000;
+const LOOKUP_MS = 4000;
 const MAX_TRIES = 3;
 /** Past this, a reading still marked "waiting" was cut off or failed, so it is tried again. */
 const RETRY_AFTER = 2 * MINUTE;
@@ -19,14 +23,16 @@ const MAX_A_DAY = 60;
 
 export interface Read { reading: Reading; ms: number; dollars: number }
 
-/** Asks one model about a photo. Throws if it gives no usable answer in time. */
-export async function readWith(ai: Ai, name: string, jpeg: Uint8Array, timeoutMs = ONE_TRY_MS): Promise<Read> {
+/** Asks one model about a package: a photo of its front, and maybe one of its barcode. Throws if it gives no usable answer in time. */
+export async function readWith(ai: Ai, name: string, jpegs: Uint8Array[], timeoutMs = ONE_TRY_MS): Promise<Read> {
   const model = MODELS[name]!;
   const start = Date.now();
   const signal = AbortSignal.timeout(timeoutMs);
   const timeout = new Promise<never>((_, reject) =>
     signal.addEventListener("abort", () => reject(new Error(`No answer within ${Math.round(timeoutMs / 1000)} seconds`))));
-  const answer = await Promise.race([model.ask(ai, model.id, jpeg, signal), timeout]);
+  const answer = await Promise.race([model.ask(ai, model.id, jpegs, signal), timeout]);
+  // Shows up in Cloudflare's logs, to see what photos really use.
+  console.log(`${name}: ${jpegs.length} photos, ${answer.tokensIn} tokens in, ${answer.tokensOut} out`);
   return {
     reading: parseAnswer(answer.text),
     ms: Date.now() - start,
@@ -50,7 +56,7 @@ export function explain(e: unknown): string {
 }
 
 /** Goes down the chosen models until one sees a product. If every one of them failed, says why. */
-async function readWithChosen(ai: Ai, jpeg: Uint8Array): Promise<{ reading: Reading; reader: string } | { problem: string }> {
+async function readWithChosen(ai: Ai, jpegs: Uint8Array[]): Promise<{ reading: Reading; reader: string } | { problem: string }> {
   const end = Date.now() + ALL_TRIES_MS;
   let best: { reading: Reading; reader: string } | null = null;
   const problems: string[] = [];
@@ -58,7 +64,7 @@ async function readWithChosen(ai: Ai, jpeg: Uint8Array): Promise<{ reading: Read
     const left = end - Date.now();
     if (left < 3000) break;
     try {
-      const { reading } = await readWith(ai, name, jpeg, Math.min(left, ONE_TRY_MS));
+      const { reading } = await readWith(ai, name, jpegs, Math.min(left, ONE_TRY_MS));
       await noteProblem(ai, MODELS[name]!.company, null);
       best = { reading, reader: `${name} v${PROMPT_VERSION}` };
       if (sawProduct(reading)) break;
@@ -72,14 +78,21 @@ async function readWithChosen(ai: Ai, jpeg: Uint8Array): Promise<{ reading: Read
   return best ?? { problem: problems.join(" ") || "No AI model is set up to read it." };
 }
 
+/** Counts one more reading today. Returns false, and counts nothing, if the household is at its limit. */
+async function countReading(env: Env, household: string, limit = MAX_A_DAY): Promise<boolean> {
+  const counted = await env.DB.prepare(
+    `INSERT INTO photo_counts (household_id, day, photos) VALUES (?, ?, 1)
+     ON CONFLICT DO UPDATE SET photos = CASE WHEN day = excluded.day THEN photos + 1 ELSE 1 END, day = excluded.day
+     WHERE day <> excluded.day OR photos < ? RETURNING photos`,
+  ).bind(household, Math.floor(Date.now() / DAY), limit).first();
+  return counted !== null;
+}
+
 /** Marks a scan's photo as waiting to be read. Returns false if no model is set up, or the day's limit is reached. */
 export async function queueReading(env: Env, household: string, scan: string): Promise<boolean> {
   if (!(await loadAi(env, household)).readers.length) return false;
+  if (!(await countReading(env, household))) return false;
   const now = Date.now();
-  const today = await env.DB.prepare(
-    "SELECT COALESCE(SUM(MAX(tries, 1)), 0) AS n FROM photo_readings WHERE household_id = ? AND updated_at > ?",
-  ).bind(household, now - DAY).first<number>("n");
-  if ((today ?? 0) >= MAX_A_DAY) return false;
   await env.DB.prepare(
     `INSERT INTO photo_readings (household_id, scan_id, state, created_at, updated_at) VALUES (?, ?, 'waiting', ?, ?)
      ON CONFLICT DO UPDATE SET state = 'waiting', problem = NULL, updated_at = excluded.updated_at`,
@@ -89,12 +102,22 @@ export async function queueReading(env: Env, household: string, scan: string): P
 
 /** Reads a waiting photo and saves what it says. */
 export async function readPhoto(env: Env, household: string, scan: string): Promise<void> {
-  const row = await env.DB.prepare("SELECT jpeg FROM scan_photos WHERE household_id = ? AND scan_id = ?")
-    .bind(household, scan).first<{ jpeg: number[] }>();
+  const row = await env.DB.prepare(
+    `SELECT hex(p.jpeg) AS jpeg, CASE WHEN b.jpeg IS NOT NULL THEN hex(b.jpeg) END AS barcode FROM scan_photos p
+     LEFT JOIN barcode_photos b ON b.household_id = p.household_id AND b.scan_id = p.scan_id
+     WHERE p.household_id = ? AND p.scan_id = ?`,
+  ).bind(household, scan).first<{ jpeg: string; barcode: string | null }>();
   await env.DB.prepare("UPDATE photo_readings SET tries = tries + 1, problem = NULL, updated_at = ? WHERE household_id = ? AND scan_id = ?")
     .bind(Date.now(), household, scan).run();
-  const answer = row ? await readWithChosen(await loadAi(env, household), new Uint8Array(row.jpeg)) : { problem: "The photo is gone." };
+  const photos = row ? [row.jpeg, row.barcode].flatMap((p) => (p ? [fromHex(p)] : [])) : [];
+  const answer = row ? await readWithChosen(await loadAi(env, household), photos) : { problem: "The photo is gone." };
   const read = "reading" in answer ? answer : null;
+  const gtin = read && parseBarcode(read.reading.barcode);
+  if (gtin) {
+    // So that the page can say what that number is.
+    const known = lookUp(env, gtin).catch((e) => console.warn("Looking up a number from a photo failed:", e));
+    await Promise.race([known, new Promise((done) => setTimeout(done, LOOKUP_MS))]);
+  }
   await env.DB.prepare(
     read
       ? "UPDATE photo_readings SET state = 'done', reading = ?, reader = ?, updated_at = ? WHERE household_id = ? AND scan_id = ?"
@@ -109,5 +132,9 @@ export async function retryReadings(env: Env): Promise<void> {
     `SELECT household_id, scan_id FROM photo_readings WHERE state = 'waiting' AND updated_at < ?
      ORDER BY updated_at LIMIT 3`,
   ).bind(Date.now() - RETRY_AFTER).all<{ household_id: string; scan_id: string }>();
-  for (const r of results) await readPhoto(env, r.household_id, r.scan_id);
+  for (const r of results) {
+    // Tries of a photo that was already let in, so they count but aren't refused.
+    await countReading(env, r.household_id, Number.MAX_SAFE_INTEGER);
+    await readPhoto(env, r.household_id, r.scan_id);
+  }
 }
