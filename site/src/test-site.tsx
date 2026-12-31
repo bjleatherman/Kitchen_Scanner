@@ -221,7 +221,7 @@ const Simulate = (p: { scanner: Scanner; mode: Mode; cart: CartRow[]; kroger: st
           <div class="card">
             <p>
               {p.scanner.name}: ignores repeats for {p.scanner.settings.cooldown_s} s, sees items within{" "}
-              {p.scanner.settings.present_mm} mm, takes a photo after {p.scanner.settings.photo_after_ms} ms, gives {p.scanner.settings.turn_ms} ms to turn an item around, sound{" "}
+              {p.scanner.settings.present_mm} mm, starts photos by &quot;{p.scanner.settings.photo_start}&quot; after {p.scanner.settings.photo_after_ms} ms, gives {p.scanner.settings.turn_ms} ms to turn an item around, sound{" "}
               {p.scanner.settings.sound ? "on" : "off"}. <a href={`/scanners/${p.scanner.id}`}>Change these</a>
             </p>
             <div class="actions">

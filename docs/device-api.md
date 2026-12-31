@@ -49,5 +49,7 @@ The same, for the picture of a barcode that couldn't be read. Only for scans wit
 Sent every 5 minutes with `firmware`, `rssi` and `queue_length`. The answer holds this scanner's settings:
 
 ```json
-{ "cooldown_s": 10, "present_mm": 120, "photo_after_ms": 2000, "turn_ms": 5000, "sound": true }
+{ "cooldown_s": 10, "present_mm": 120, "photo_start": "auto", "photo_after_ms": 2000, "turn_ms": 5000, "sound": true }
 ```
+
+`photo_start` is what starts a photo when no barcode can be read: `auto`, `shake`, `hold` or `button`. See [photo reading](photo-reading.md#when-the-barcode-cant-be-read).

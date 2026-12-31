@@ -1,20 +1,25 @@
 import { newId, newToken, sha256 } from "./crypto";
 import { MINUTE, type Env } from "./env";
 
+export const PHOTO_STARTS = ["auto", "shake", "hold", "button"] as const;
+export type PhotoStart = (typeof PHOTO_STARTS)[number];
+
 /** Sent to the board with every check-in, so changes apply without reflashing. */
 export interface ScannerSettings {
   /** Ignore the same barcode for this long. */
   cooldown_s: number;
   /** An item counts as shown to the scanner when it is closer than this. */
   present_mm: number;
-  /** Take a photo when an item is held up this long with no readable barcode. */
+  /** What starts a photo when no barcode can be read. The scanner's button does in every case. */
+  photo_start: PhotoStart;
+  /** For "auto" and "hold": how long the item is held up first. */
   photo_after_ms: number;
   /** How long a person has to turn an unknown item around before its photo is taken. */
   turn_ms: number;
   sound: boolean;
 }
 
-const DEFAULTS: ScannerSettings = { cooldown_s: 10, present_mm: 120, photo_after_ms: 2000, turn_ms: 5000, sound: true };
+const DEFAULTS: ScannerSettings = { cooldown_s: 10, present_mm: 120, photo_start: "auto", photo_after_ms: 2000, turn_ms: 5000, sound: true };
 
 const LIMITS = {
   cooldown_s: [1, 120],
@@ -77,6 +82,7 @@ export async function saveScanner(env: Env, household: string, id: string, form:
   const settings: ScannerSettings = {
     cooldown_s: number("cooldown_s"),
     present_mm: number("present_mm"),
+    photo_start: PHOTO_STARTS.find((p) => p === form.photo_start) ?? DEFAULTS.photo_start,
     photo_after_ms: number("photo_after_ms"),
     turn_ms: number("turn_ms"),
     sound: form.sound === "on",

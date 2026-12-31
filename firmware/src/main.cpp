@@ -4,6 +4,7 @@
 #include <esp_timer.h>
 
 #include "barcode.h"
+#include "button_press.h"
 #include "camera.h"
 #include "camera_reader.h"
 #include "camera_reads.h"
@@ -18,6 +19,7 @@
 #include "scan_gate.h"
 #include "scanner.h"
 #include "setup_portal.h"
+#include "shake_check.h"
 #include "uploader.h"
 
 // The distance sensor's driver needs more than the usual 8 KB.
@@ -31,7 +33,7 @@ constexpr uint32_t CAMERA_PHOTO_AFTER_MS = 6000;
 static void showProgress(const ScanGate &gate, uint64_t now, bool tick) {
   static uint32_t taken = 0;
   const uint32_t latest = camera_reader::status().taken;
-  if (latest != taken && gate.itemPresent()) feedback::pictureTaken(tick);
+  if (latest != taken && gate.itemPresent() && !gate.leftThere(now)) feedback::pictureTaken(tick);
   taken = latest;
   const int progress = gate.photoProgress(now);
   feedback::setCountdown(progress < 0 ? 0 : min(LIGHT_COUNT, progress * (LIGHT_COUNT + 1) / 100));
@@ -121,7 +123,7 @@ void loop() {
   gate.tick(millis());
   if (working && gate.photoDue(millis())) {
     feedback::show(feedback::Event::PhotoTaken);
-    Serial.println("PHOTO: nothing read in time. The real builds send a photo now, and keep trying to read.");
+    Serial.println("PHOTO: nothing read in time. The real builds would start the countdown now, if set to do so by themselves.");
   }
   if (millis() - lastReport >= 2000) {
     const camera_reader::Status s = camera_reader::status();
@@ -139,7 +141,8 @@ void loop() {
     } else if (mm == ScanGate::NOTHING) {
       Serial.println("         distance sensor: nothing close");
     } else {
-      Serial.printf("         distance sensor: %d mm\n", mm);
+      Serial.printf("         distance sensor: %d mm, moved %d mm in 2 s%s\n", mm, gate.hand().movement(millis()),
+                    gate.hand().still(millis()) ? ", as still as a lid" : "");
     }
     lastPictures = s.pictures;
     lastReport = millis();
@@ -189,6 +192,11 @@ static std::string lastScan;         // the newest one sent, the only one worth 
 static std::string turningScan;      // the scan the photo is for. Empty if no barcode was read
 static camera::Photo barcodeSide;    // sent too when no barcode was read, for a second try on the site
 static bool alreadyAsked = false;    // about the item now in view
+static ScanGate::PhotoStart photoStart = ScanGate::PhotoStart::Automatic;  // set on the site
+static ShakeCheck shakes;
+static bool shaken = false;
+static uint64_t lastReadAt = 0;
+constexpr uint64_t NO_SHAKES_AFTER_READ_MS = 3000;  // moving a scanned item away can look like shaking
 
 #ifdef CAMERA_READER
 static CameraReads cameraReads;
@@ -213,13 +221,13 @@ static void stopTurning() {
   barcodeSide = {};
 }
 
-static void startTurning(const std::string &scan) {
+static void startTurning(const std::string &scan, PhotoCountdown::Why why = PhotoCountdown::Why::Asked) {
   turningScan = scan;
   alreadyAsked = true;
 #ifdef CAMERA_READER
-  turning.start(nowMs(), hasDistance);
+  turning.start(nowMs(), hasDistance, why);
 #else
-  turning.start(nowMs(), sensorWorking);
+  turning.start(nowMs(), sensorWorking, why);
 #endif
   feedback::show(Event::TurnAround);
 }
@@ -231,16 +239,22 @@ static void continueTurning() {
     feedback::show(photo.jpeg ? Event::PhotoTaken : Event::NeedsYou);
     if (!turningScan.empty()) {
       uploader::sendPhoto(turningScan, photo);
+    } else if (!photo.jpeg && !barcodeSide.jpeg) {
+      Serial.println("No photo: the camera didn't give one.");
     } else {
+      Serial.println("Photo taken.");
       // The uploader frees both. Without a photo of the front, the other one takes its place.
       photoOnlyScan = photo.jpeg ? uploader::submit("", photo, "", barcodeSide) : uploader::submit("", barcodeSide, "");
       barcodeSide = {};
     }
     stopTurning();
   } else if (step == PhotoCountdown::Step::GaveUp) {
-    if (turningScan.empty()) {
+    if (turningScan.empty() && barcodeSide.jpeg && photoStart != ScanGate::PhotoStart::Hold) {
+      Serial.println("No photo of the front: the item went away. Sending the picture of its barcode.");
       uploader::submit("", barcodeSide, "");
       barcodeSide = {};  // the uploader frees it
+    } else if (turningScan.empty()) {
+      Serial.println("Called off: nothing was held up at the end of the countdown.");
     } else {
       feedback::show(Event::NeedsYou);
     }
@@ -251,9 +265,11 @@ static void continueTurning() {
 
 static void onCode(const std::string &raw) {
   const std::string gtin = parseBarcode(raw);
+  if (!gtin.empty() && gate.itemPresent()) lastReadAt = nowMs();
   switch (gate.onCode(nowMs(), gtin)) {
     case ScanGate::Read::Accepted: {
       // Beep before the network, so the user can let go straight away.
+      if (turning.running() && turningScan.empty()) Serial.println("Called off: a barcode was read.");
       stopTurning();
       alreadyAsked = false;
       feedback::show(Event::CodeRead);
@@ -269,21 +285,47 @@ static void onCode(const std::string &raw) {
   }
 }
 
-static void watchBootButton() {
-  static uint32_t pressedAt = 0;
-  if (digitalRead(PIN_BOOT_BUTTON) == HIGH) {
-    pressedAt = 0;
-  } else if (!pressedAt) {
-    pressedAt = millis() | 1;
-  } else if (millis() - pressedAt > HOLD_FOR_SETUP_MS) {
-    saved::restartIntoSetup("");
+// For an item with no barcode that can be read. This side is photographed now, for a second try at
+// the barcode, and the front once it has been turned to the camera. After a shake there is only the
+// second one, because the first would be a blur.
+static void startPhoto(const char *reason, PhotoCountdown::Why why = PhotoCountdown::Why::Asked) {
+  if (turning.running()) return;
+  Serial.printf("Countdown to a photo: %s.\n", reason);
+  if (why != PhotoCountdown::Why::Shaken) {
+    barcodeSide = camera::take();
+    if (!barcodeSide.jpeg) {
+      Serial.println("Called off: the camera didn't give a picture.");
+      feedback::show(Event::Failed);
+      alreadyAsked = true;
+      return;
+    }
   }
+  startTurning("", why);
+}
+
+static void onDistance(int mm) {
+  gate.onDistance(nowMs(), mm);
+  turning.onDistance(nowMs(), mm);
+  if (shakes.update(nowMs(), mm)) shaken = true;
+}
+
+static void watchButtons() {
+  static ButtonPress boot(HOLD_FOR_SETUP_MS), photo(HOLD_FOR_RESTART_MS);
+  const auto pressed = boot.update(nowMs(), digitalRead(PIN_BOOT_BUTTON) == LOW);
+  if (pressed == ButtonPress::Press::Long) saved::restartIntoSetup("");
+  // Nothing may be connected here, which looks like a button that is never pressed.
+  const auto pressedPhoto = photo.update(nowMs(), digitalRead(PIN_PHOTO_BUTTON) == LOW);
+  if (pressedPhoto == ButtonPress::Press::Long) ESP.restart();
+  const bool letGo = pressedPhoto == ButtonPress::Press::Short;
+  if (letGo && photo.heldFor() >= HOLD_FOR_SETUP_MS) saved::restartIntoSetup("");
+  if (letGo || pressed == ButtonPress::Press::Short) startPhoto("the button was pressed");
 }
 
 void setup() {
   Serial.begin(115200);
   firmware_version::print();
   pinMode(PIN_BOOT_BUTTON, INPUT_PULLUP);
+  pinMode(PIN_PHOTO_BUTTON, INPUT_PULLUP);
   feedback::begin();
 
   std::string problem;
@@ -313,15 +355,18 @@ void setup() {
 
 void loop() {
   firmware_version::answerMonitor();
-  watchBootButton();
+  watchButtons();
 
 #ifdef CAMERA_READER
   camera_reader::Read read;
   const bool trusted = sensorWorking && camera_reader::next(read) && cameraReads.trust(nowMs(), read.gtin, read.sure);
   int mm = cameraReads.distance(nowMs());
   if (!hasDistance || distance::read(mm)) {
-    gate.onDistance(nowMs(), mm);
-    if (hasDistance) turning.onDistance(nowMs(), mm);
+    if (hasDistance) {
+      onDistance(mm);
+    } else {
+      gate.onDistance(nowMs(), mm);
+    }
   }
   static ReadTimer timer;
   if (hasDistance) timer.update(gate.itemPresent());
@@ -332,10 +377,7 @@ void loop() {
   }
 #else
   int mm;
-  if (sensorWorking && distance::read(mm)) {
-    gate.onDistance(nowMs(), mm);
-    turning.onDistance(nowMs(), mm);
-  }
+  if (sensorWorking && distance::read(mm)) onDistance(mm);
   gate.tick(nowMs());
 
   std::string raw;
@@ -345,9 +387,20 @@ void loop() {
   // The front of a package has no barcode either, so don't ask twice about the same item.
   if (!turning.running() && !gate.itemPresent()) alreadyAsked = false;
   if (!gate.itemPresent()) photoOnlyScan.clear();  // the next barcode belongs to another item
+  static bool leftThere = false;
+  if (gate.leftThere(nowMs()) != leftThere) {
+    leftThere = !leftThere;
+    if (leftThere) Serial.printf("Ignoring something that only moved %d mm in 2 s, like a lid.\n", gate.hand().movement(nowMs()));
+  }
   if (gate.photoDue(nowMs()) && !alreadyAsked) {
-    barcodeSide = camera::take();
-    if (barcodeSide.jpeg) startTurning("");
+    const bool held = photoStart == ScanGate::PhotoStart::Hold;
+    Serial.printf("Something was close with no barcode read. It moved %d mm in 2 s.\n", gate.hand().movement(nowMs()));
+    startPhoto(held ? "held up in a hand" : "automatic", held ? PhotoCountdown::Why::Held : PhotoCountdown::Why::Asked);
+  }
+  if (shaken) {
+    shaken = false;
+    const bool justRead = lastReadAt && nowMs() - lastReadAt < NO_SHAKES_AFTER_READ_MS;
+    if (photoStart == ScanGate::PhotoStart::Shake && !justRead) startPhoto("shaken three times", PhotoCountdown::Why::Shaken);
   }
   if (turning.running()) continueTurning();
 
@@ -358,6 +411,7 @@ void loop() {
     settings.gate.photoAfterMs = max<uint32_t>(settings.gate.photoAfterMs, CAMERA_PHOTO_AFTER_MS);
 #endif
     gate.configure(settings.gate);
+    photoStart = settings.gate.photoStart;
     feedback::setSound(settings.sound);
     turning.configure(settings.turnMs);
   }
@@ -374,7 +428,7 @@ void loop() {
   }
 
   feedback::setBase(!sensorWorking || uploader::refused() ? feedback::Base::Broken
-                    : gate.itemPresent()                  ? feedback::Base::ItemSeen
+                    : gate.itemPresent() && !gate.leftThere(nowMs()) ? feedback::Base::ItemSeen
                     : WiFi.status() != WL_CONNECTED       ? feedback::Base::Connecting
                                                           : feedback::Base::Ready);
 #ifdef CAMERA_READER
