@@ -17,6 +17,10 @@ constexpr uint8_t SHORT_PAUSE[] = {0x7E, 0x00, 0x08, 0x01, 0x00, 0x05, 0x03, 0xB
 // mode of similar modules (1 instead of 3) doesn't work: its light stayed on.
 constexpr uint8_t CONTINUOUS[] = {0x7E, 0x00, 0x08, 0x01, 0x00, 0x00, 0x02, 0x54, 0xDB};
 constexpr uint8_t SENSE[] = {0x7E, 0x00, 0x08, 0x01, 0x00, 0x00, 0x03, 0x44, 0xFA};
+// How much the light has to change in sense mode: the least sensitive there is, because the distance
+// sensor does the waking. Waveshare's manual calls these two addresses reserved, but lists the two
+// settings. The addresses are from the GM861S manual. Not saved in the module either.
+constexpr uint8_t LEAST_SENSITIVE[] = {0x7E, 0x00, 0x08, 0x02, 0x00, 0x0F, 0xFF, 0xFF, 0x78, 0xFF};
 constexpr uint32_t BETWEEN_COMMANDS_MS = 100;
 constexpr uint32_t ASK_EVERY_MS = 2000, ASK_AGAIN_MS = 15000, GONE_AFTER_MS = 40000;
 
@@ -24,12 +28,14 @@ ModuleText incoming;
 bool there = false;
 uint32_t heardAt = 0, askedAt = 0, modeAt = 0;
 bool awake = true;
+bool sensitivityDue = false;
 int modeDue = 0;  // how many more times to send the mode, in case one gets lost
 
 void heard() {
   heardAt = millis();
   if (!there) {
     Serial.println("Scanner module found.");
+    sensitivityDue = true;
     modeDue = 2;  // it may still be in the other one, if only the board restarted
   }
   there = true;
@@ -51,7 +57,10 @@ void ask() {
   if (millis() - modeAt < BETWEEN_COMMANDS_MS) return;
   if (millis() - askedAt < (there ? ASK_AGAIN_MS : ASK_EVERY_MS)) return;
   askedAt = millis();
-  Serial1.write(SHORT_PAUSE, sizeof SHORT_PAUSE);
+  // They take turns, in case one gets lost. Any answer shows that the module is there.
+  if (there && sensitivityDue) Serial1.write(LEAST_SENSITIVE, sizeof LEAST_SENSITIVE);
+  else Serial1.write(SHORT_PAUSE, sizeof SHORT_PAUSE);
+  sensitivityDue = there && !sensitivityDue;
 }
 }  // namespace
 
