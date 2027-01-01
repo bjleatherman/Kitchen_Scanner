@@ -207,6 +207,9 @@ void loop() {
                                                               : feedback::Base::Ready);
   showProgress(gate, millis(), true);
   feedback::update();
+  // All lights sleep and wake together. Without a distance sensor nothing could wake the module, so
+  // then it never rests.
+  scanner::setAwake(!feedback::asleep() || !hasDistance);
   preview::update(lastRead);
   if (gate.itemPresent() || camera::testing()) screen::wake();
   if (screen::wantsText()) {
@@ -597,13 +600,13 @@ void loop() {
 #ifdef CAMERA_READER
   showProgress(gate, nowMs(), false);
 #endif
+#ifdef CAMERA_READER
+  const bool distanceWorks = hasDistance;
+#else
+  const bool distanceWorks = sensorWorking;
+#endif
   if (gate.itemPresent() || counting() || waking.due || camera::testing()) screen::wake();
   if (screen::wantsText()) {
-#ifdef CAMERA_READER
-    const bool distanceWorks = hasDistance;
-#else
-    const bool distanceWorks = sensorWorking;
-#endif
     const char *state = uploader::refused()                ? "Removed from site"
                         : !canRead                         ? "Can't read barcodes"
                         : camera::testing()                ? "Focus test"
@@ -620,6 +623,9 @@ void loop() {
   }
   screen::update();
   feedback::update();
+  // All lights sleep and wake together. Without a distance sensor nothing could wake the module, so
+  // then it never rests.
+  scanner::setAwake(!feedback::asleep() || !distanceWorks);
   delay(1);
 }
 

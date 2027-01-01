@@ -8,6 +8,9 @@ namespace scanner {
 void begin();
 // Fills `code` and returns true when a complete read has arrived. Call often.
 bool read(std::string &code);
+// It starts out awake. Resting, its lights are off until something in front of it changes, so wake it
+// as soon as an item is held up. Call as often as you like.
+void setAwake(bool awake);
 // True while the module answers, or has just read something. False with nothing wired up.
 bool connected();
 

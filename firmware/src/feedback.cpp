@@ -69,6 +69,8 @@ uint32_t baseColor() {
 
 }  // namespace
 
+bool asleep() { return base == Base::Ready && !eventLength && turn < 0 && millis() - idleSince >= IDLE_LIGHTS_MS; }
+
 void begin() {
   lights.begin();
   lights.clear();
