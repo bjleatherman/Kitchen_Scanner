@@ -22,11 +22,11 @@ const char PAGE[] = R"(<!doctype html><meta charset=utf-8>
 <meta name=viewport content='width=device-width'><title>Kitchen Camera</title>
 <style>body{font:18px system-ui;margin:0;background:#111;color:#eee}img{width:100%;display:block}
 p{margin:.6em 1em}b{font-size:1.6em}</style>
-<img id=i alt='What the camera sees'><p>Sharpness <b id=s>-</b> (higher is better)<p>Last read: <b id=r>-</b>
+<img id=i alt='What the camera sees'><p>Sharpness <b id=s>-</b> (higher is better)<p>The camera sleeps until you hold something close.<p>Last read: <b id=r>-</b>
 <script>
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{for(;;){try{
- const b=await(await fetch('/picture')).blob(),old=i.src;i.src=URL.createObjectURL(b);if(old)URL.revokeObjectURL(old);
+ const p=await fetch('/picture'),b=p.ok&&await p.blob(),old=i.src;if(b){i.src=URL.createObjectURL(b);if(old)URL.revokeObjectURL(old)}
  const t=(await(await fetch('/status')).text()).split(' ');s.textContent=t[0];r.textContent=t[1]||'-';
 }catch(e){}await sleep(200)}})()
 </script>)";

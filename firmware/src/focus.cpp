@@ -25,8 +25,8 @@ bool working = false;
 
 bool write(uint16_t reg, uint8_t value) { return SCCB_Write16(sensor->slv_addr, reg, value) == 0; }
 
-bool waitFor(uint16_t reg, int value) {
-  for (const uint32_t start = millis(); millis() - start < 2000; delay(5)) {
+bool waitFor(uint16_t reg, int value, uint32_t forMs = 2000) {
+  for (const uint32_t start = millis(); millis() - start < forMs; delay(5)) {
     if (sensor->get_reg(sensor, reg, 0xFF) == value) return true;
   }
   return false;
@@ -43,9 +43,9 @@ bool load() {
   return write(STATE, STARTING) && write(MCU_RESET, 0) && waitFor(STATE, IDLE);
 }
 
-bool keepFocusing() {
-  return write(COMMAND, 0x01) && write(COMMAND, RELEASE) && waitFor(ACK, 0) && write(ACK, 1) &&
-         write(COMMAND, CONTINUOUS) && waitFor(ACK, 0);
+bool keepFocusing(uint32_t waitMs = 2000) {
+  return write(COMMAND, 0x01) && write(COMMAND, RELEASE) && waitFor(ACK, 0, waitMs) && write(ACK, 1) &&
+         write(COMMAND, CONTINUOUS) && waitFor(ACK, 0, waitMs);
 }
 
 }  // namespace
@@ -56,6 +56,21 @@ void begin() {
   working = load() && keepFocusing();
   Serial.println(working ? "Autofocus is on" : "Autofocus did not start, so the focus stays where it is");
 }
+
+void sleep() {
+  if (!working) return;
+  if (!write(ACK, 1) || !write(COMMAND, RELEASE) || !waitFor(ACK, 0, 200)) Serial.println("The lens didn't answer before sleeping.");
+}
+
+void wake() {
+  if (!working || keepFocusing(300)) return;
+  // The program that focuses is kept while the camera sleeps, as far as its documents say.
+  Serial.println("Autofocus didn't wake up. Loading it again.");
+  working = load() && keepFocusing();
+  if (!working) Serial.println("Autofocus is off until the next restart.");
+}
+
+bool done() { return !working || sensor->get_reg(sensor, STATE, 0xFF) == FOCUSED; }
 
 const char *state() {
   if (!sensor || sensor->id.PID != OV5640_PID) return "fixed";

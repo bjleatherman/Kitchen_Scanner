@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "camera.h"
+#include "camera_power.h"
 #include "camera_reader.h"
 #include "feedback.h"
 #include "firmware_version.h"
@@ -274,6 +275,13 @@ void run(const std::string &why) {
     server.handleClient();
     firmware_version::answerMonitor();
     const Step now = step;
+#ifdef CAMERA_READER
+    // It looks for 4 seconds out of 16, unless the scanner module can read the code instead.
+    static CameraPower power;
+    CameraPower::Scene scene;
+    scene.module = scanner::connected() || now != Step::Form;
+    camera::setAwake(power.update(millis(), scene, false));
+#endif
     watchForQr(now == Step::Form && now != shown);
     if (now != shown) {
       if (now == Step::Form) feedback::show(feedback::Event::NeedsYou);

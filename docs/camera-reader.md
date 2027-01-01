@@ -14,6 +14,18 @@ It is slower and fussier than the module will be.
 
 **With the scanner module connected**, the same builds read with both. Once the module has read an item, the camera's reads of that item are ignored, so it isn't added twice. The camera still reads what the module can't. The lights stop blinking for each picture, and the automatic photo comes after 4 seconds instead of 6. The monitor says which one made each read. If the module is unplugged or stops answering, the camera carries on alone.
 
+## The camera sleeps most of the time
+
+It gets hot, above all an OV5640 without a heat sink, so it sleeps until there's something to do. It wakes up:
+
+- when an item is held close. With the scanner module, only if the module hasn't read it after 0.6 seconds. It looks for up to 8 seconds, once for each time something is held up, so a lid left open can't keep it on.
+- for a photo, and stays on through the countdown.
+- for 4 seconds out of every 16, if there is neither a distance sensor nor a scanner module, and while it waits for the setup QR code without a module.
+
+Looking for barcodes can't add up to more than about a quarter of the time. After 20 seconds of it, or 30 with photos, the camera rests. These limits are guesses, in `firmware/lib/core/src/camera_power.h`.
+
+The monitor prints `Camera on.` and `Camera off, after 3.1 s. On for 2% of the time since the start.` It warns if the camera doesn't go to sleep. Sleeping and waking are tested with a pretend camera only.
+
 **With the VL53L4CX distance sensor connected**, only an item held close counts, as in the finished scanner. The usual limit is 12 cm, which may be nearer than the camera can focus. If so, raise it under the scanner's settings on the site.
 
 **Without it, anything readable in view counts as a scan.** Use it on a table, not over the open can.
@@ -56,7 +68,7 @@ Each time `camera-bench` starts, it tests the lights and buzzer: green, then amb
 
 ## Find the distance that works
 
-The monitor prints a line like this every 2 seconds:
+While something is held close, the monitor prints a line like this every 2 seconds. Otherwise it says `camera asleep`.
 
 ```
 looking: 1.6 pictures/s, 560 ms to unpack one, 220 ms to search it, sharpness 210, focus fixed, camera 3660
@@ -83,7 +95,7 @@ Point the light strip at the package and keep it out of the camera's view. Block
 
 ## If nothing reads
 
-With an autofocus OV5640 camera, the monitor says `focus searching` or `focus locked`. Hold the package still until it locks. Keep the heat sink on, because this camera runs hot.
+With an autofocus OV5640 camera, the monitor says `focus searching` or `focus locked`. Hold the package still until it locks. A heat sink still helps, if you have one.
 
 Other cameras say `focus fixed`, probably set for things farther away. A UPC needs its thinnest bars to stay separate in the picture.
 

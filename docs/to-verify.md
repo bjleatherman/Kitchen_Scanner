@@ -36,7 +36,8 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] The scanner reads at 4 to 10 cm, and how fast. Try a can, a glossy bag and a small box.
 - [ ] The monitor says `Scanner module found.`, which needs both of its data wires.
 - [ ] The scanner's light, which is on all the time in continuous mode, doesn't bother anyone. Its manual has a "Sense mode" code that starts it when the light in view changes.
-- [ ] The OV5640 camera says `Autofocus is on`, its photos aren't mirrored or upside down, and it stays cool enough to touch with its heat sink on.
+- [ ] The OV5640 camera says `Autofocus is on`, its photos aren't mirrored or upside down, and its `Camera on` and `Camera off` lines match what you do. It's cool after an hour idle, and only warm after 10 items in a row, without a heat sink. Tune `camera_power.h`.
+- [ ] The first photo after the camera wakes up is sharp, with normal colors.
 - [ ] The scanner module and the camera don't add the same item twice.
 - [ ] `present_mm` (120) suits the real mounting, and nothing in the can sets it off.
 - [ ] The distance sensor gives good readings very close up and on shiny packages. An untrusted reading counts as nothing there.
