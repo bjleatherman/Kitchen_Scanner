@@ -12,11 +12,17 @@ const char *const FOR_SITE = FIRMWARE_ID " " FIRMWARE_BUILD " " TEXT(FIRMWARE_DA
 
 void print() { Serial.println("Firmware " FIRMWARE_ID ", build " FIRMWARE_BUILD ", code from " FIRMWARE_DATE_TEXT); }
 
-void answerMonitor() {
+char answerMonitor() {
+  char other = 0;
   while (Serial.available()) {
     const int key = Serial.read();
-    if (key == 'v' || key == 'V') print();
+    if (key == 'v' || key == 'V') {
+      print();
+    } else if (key > ' ') {
+      other = static_cast<char>(key);
+    }
   }
+  return other;
 }
 
 }  // namespace firmware_version

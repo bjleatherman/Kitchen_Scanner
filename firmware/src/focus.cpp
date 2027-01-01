@@ -17,8 +17,8 @@ constexpr uint16_t MCU_RESET = 0x3000;
 constexpr uint16_t COMMAND = 0x3022, ACK = 0x3023, PARAMETER_4 = 0x3028;
 constexpr uint16_t STATE = 0x3029;
 constexpr uint16_t PROGRAM = 0x8000;
-constexpr uint8_t RELEASE = 0x08, CONTINUOUS = 0x04;
-constexpr uint8_t IDLE = 0x70, FOCUSED = 0x10, STARTING = 0x7F;
+constexpr uint8_t RELEASE = 0x08, SINGLE = 0x03, CONTINUOUS = 0x04;
+constexpr uint8_t IDLE = 0x70, FOCUSED = 0x10, SEARCHING = 0x00, STARTING = 0x7F;
 
 sensor_t *sensor = nullptr;
 bool working = false;
@@ -57,9 +57,16 @@ void begin() {
   Serial.println(working ? "Autofocus is on" : "Autofocus did not start, so the focus stays where it is");
 }
 
-void sleep() {
+void release() {
   if (!working) return;
-  if (!write(ACK, 1) || !write(COMMAND, RELEASE) || !waitFor(ACK, 0, 200)) Serial.println("The lens didn't answer before sleeping.");
+  if (!write(ACK, 1) || !write(COMMAND, RELEASE) || !waitFor(ACK, 0, 200)) Serial.println("The lens didn't answer.");
+}
+
+void sleep() { release(); }
+
+void once() {
+  // Cleared first, so that the last search doesn't count as this one.
+  if (working) write(STATE, SEARCHING), write(ACK, 1), write(COMMAND, SINGLE);
 }
 
 void wake() {
