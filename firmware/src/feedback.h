@@ -38,5 +38,7 @@ void pictureTaken(bool tick);
 // white, to light up the package for the photo. -1 ends it. Shown on top of everything else.
 void setTurn(int lightsLeft);
 void update();
+// True while the lights are off because nothing has happened for a while.
+bool asleep();
 
 }  // namespace feedback
