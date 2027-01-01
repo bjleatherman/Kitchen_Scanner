@@ -10,6 +10,7 @@ extern const char *const FOR_SITE;
 // Prints it for a person.
 void print();
 // Prints it when someone presses v in the monitor. Call from every loop.
-void answerMonitor();
+// Returns any other key that was pressed, or 0.
+char answerMonitor();
 
 }  // namespace firmware_version

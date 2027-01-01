@@ -106,7 +106,7 @@ void setup() {
 }
 
 void loop() {
-  firmware_version::answerMonitor();
+  camera::answerMonitor(firmware_version::answerMonitor());
   static uint32_t lastReport = 0, lastPictures = 0;
   static std::string lastRead;
   static ReadTimer timer;
@@ -143,7 +143,7 @@ void loop() {
   gate.tick(millis());
   if (!gate.itemPresent()) readers.nothingClose();
   camera::setAwake(power.update(
-      millis(), {hasDistance, gate.itemPresent(), gate.leftThere(millis()), scanner::connected(), readers.moduleHasRead()}, false));
+      millis(), {hasDistance, gate.itemPresent(), gate.leftThere(millis()), scanner::connected(), readers.moduleHasRead()}, camera::testing()));
   if (working && gate.photoDue(millis())) {
     feedback::show(feedback::Event::PhotoTaken);
     Serial.println("PHOTO: nothing read in time. The real builds would start the countdown now, if set to do so by themselves.");
@@ -230,6 +230,11 @@ static struct {
   uint64_t since;
 } waking;
 constexpr uint64_t WAKE_WITHIN_MS = 5000;
+// The countdown is over, and the camera is focusing on the front of the package under white lights.
+static bool shooting = false;
+static uint64_t shootingSince = 0;
+constexpr uint64_t FOCUS_WITHIN_MS = 3500;
+static bool counting() { return turning.running() || shooting; }
 constexpr uint64_t NO_SHAKES_AFTER_READ_MS = 3000;  // moving a scanned item away can look like shaking
 
 #ifdef CAMERA_READER
@@ -261,7 +266,7 @@ static uint64_t nowMs() { return esp_timer_get_time() / 1000; }
 
 static void stopTurning() {
   turning.cancel();
-  waking.due = false;
+  waking.due = shooting = false;
   turningScan.clear();
   free(barcodeSide.jpeg);
   barcodeSide = {};
@@ -279,7 +284,18 @@ static void startTurning(const std::string &scan, PhotoCountdown::Why why = Phot
 }
 
 static void continueTurning() {
-  const PhotoCountdown::Step step = turning.update(nowMs());
+  PhotoCountdown::Step step = PhotoCountdown::Step::Lighting;
+  if (!shooting) {
+    step = turning.update(nowMs());
+    if (step == PhotoCountdown::Step::TakePhoto && camera::awake()) {
+      shooting = true;
+      shootingSince = nowMs();
+      camera::focusForPhoto();
+      step = PhotoCountdown::Step::Lighting;
+    }
+  } else if (camera::settled() || !camera::awake() || nowMs() - shootingSince >= FOCUS_WITHIN_MS) {
+    step = PhotoCountdown::Step::TakePhoto;
+  }
   if (step == PhotoCountdown::Step::TakePhoto) {
     const camera::Photo photo = camera::take();
     feedback::show(photo.jpeg ? Event::PhotoTaken : Event::NeedsYou);
@@ -306,7 +322,7 @@ static void continueTurning() {
     }
     stopTurning();
   }
-  feedback::setTurn(turning.lightsLeft(nowMs(), LIGHT_COUNT));
+  feedback::setTurn(shooting ? 0 : turning.lightsLeft(nowMs(), LIGHT_COUNT));
 }
 
 static void onCode(const std::string &raw) {
@@ -315,7 +331,7 @@ static void onCode(const std::string &raw) {
   switch (gate.onCode(nowMs(), gtin)) {
     case ScanGate::Read::Accepted: {
       // Beep before the network, so the user can let go straight away.
-      if (turning.running() && turningScan.empty()) Serial.println("Called off: a barcode was read.");
+      if (counting() && turningScan.empty()) Serial.println("Called off: a barcode was read.");
       stopTurning();
       alreadyAsked = false;
       feedback::show(Event::CodeRead);
@@ -335,7 +351,7 @@ static void onCode(const std::string &raw) {
 // the barcode, and the front once it has been turned to the camera. After a shake there is only the
 // second one, because the first would be a blur.
 static void startPhoto(const char *reason, PhotoCountdown::Why why = PhotoCountdown::Why::Asked) {
-  if (turning.running() || waking.due) return;
+  if (counting() || waking.due) return;
   Serial.printf("Countdown to a photo: %s.\n", reason);
   alreadyAsked = true;
   if (why == PhotoCountdown::Why::Shaken) {
@@ -410,7 +426,7 @@ void setup() {
 }
 
 void loop() {
-  firmware_version::answerMonitor();
+  camera::answerMonitor(firmware_version::answerMonitor());
   watchButtons();
 
 #ifdef CAMERA_READER
@@ -459,7 +475,7 @@ void loop() {
 #endif
 
   // The front of a package has no barcode either, so don't ask twice about the same item.
-  if (!turning.running() && !waking.due && !gate.itemPresent()) alreadyAsked = false;
+  if (!counting() && !waking.due && !gate.itemPresent()) alreadyAsked = false;
   if (!gate.itemPresent()) photoOnlyScan.clear();  // the next barcode belongs to another item
   static bool leftThere = false;
   if (gate.leftThere(nowMs()) != leftThere) {
@@ -477,7 +493,7 @@ void loop() {
     if (photoStart == ScanGate::PhotoStart::Shake && !justRead) startPhoto("shaken three times", PhotoCountdown::Why::Shaken);
   }
   continueWaking();
-  if (turning.running()) continueTurning();
+  if (counting()) continueTurning();
 
   CameraPower::Scene scene;
 #ifdef CAMERA_READER
@@ -485,7 +501,7 @@ void loop() {
 #else
   scene.module = true;  // it does all the reading
 #endif
-  camera::setAwake(cameraPower.update(nowMs(), scene, waking.due || turning.running()));
+  camera::setAwake(cameraPower.update(nowMs(), scene, waking.due || counting() || camera::testing()));
 
   uploader::Settings settings;
   if (uploader::newSettings(settings)) {
@@ -504,7 +520,7 @@ void loop() {
 #ifdef CAMERA_READER
     Serial.printf("Site: %s%s\n", nameOf(result.event), result.wantsPhoto ? ", and it wants a photo of the front" : "");
 #endif
-    if (result.wantsPhoto && camera::ready() && !turning.running() && !waking.due && lastScan == result.scanId) {
+    if (result.wantsPhoto && camera::ready() && !counting() && !waking.due && lastScan == result.scanId) {
       startTurning(result.scanId);
     } else {
       feedback::show(result.event);

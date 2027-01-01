@@ -24,9 +24,16 @@ void setAwake(bool awake);
 bool awake();
 // True when it has been awake long enough for a good photo.
 bool settled();
-// The newest picture, or null if it's asleep or takes longer than that. Give it back with
-// esp_camera_fb_return().
-camera_fb_t *frame(uint32_t waitMs);
+// Focuses once on what's held up now, and then holds the lens still. settled() is true again when
+// that's done, or has taken too long. The next take() ends it.
+void focusForPhoto();
+// For the monitor: what to do when a key is pressed. See docs/camera-reader.md.
+void answerMonitor(char key);
+// True while that needs the camera to be on.
+bool testing();
+// The newest picture, or null if it's asleep or takes longer than that. `since` leaves out those begun
+// before then, in microseconds since the start. Give it back with esp_camera_fb_return().
+camera_fb_t *frame(uint32_t waitMs, int64_t since = 0);
 // Returns an empty photo if the camera is missing or asleep, or memory is short.
 Photo take();
 
