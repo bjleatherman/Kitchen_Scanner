@@ -8,6 +8,7 @@
 
 #include "barcode.h"
 #include "button_press.h"
+#include "camera_power.h"
 #include "camera_reads.h"
 #include "module_text.h"
 #include "photo_countdown.h"
@@ -491,6 +492,82 @@ static void testTwoReaders() {
   CHECK(readers.cameraCounts(15000, "A"));
 }
 
+// Runs for a while, and returns how long the camera was on.
+static uint64_t runCamera(CameraPower &power, uint64_t &now, const CameraPower::Scene &scene, bool photo, uint64_t forMs) {
+  uint64_t on = 0;
+  for (const uint64_t end = now + forMs; now < end; now += 10) on += power.update(now, scene, photo) ? 10 : 0;
+  return on;
+}
+
+static void testCameraPower() {
+  CameraPower::Scene idle;
+  idle.hasDistance = idle.module = true;
+  CameraPower::Scene item = idle;
+  item.present = true;
+  uint64_t now = 1000;
+  {
+    CameraPower power;
+    CHECK(runCamera(power, now, idle, false, 3600000) == 0);
+    // The module reads it at once, so the camera never wakes.
+    CHECK(runCamera(power, now, item, false, 300) == 0);
+    item.moduleRead = true;
+    CHECK(runCamera(power, now, item, false, 10000) == 0);
+    runCamera(power, now, idle, false, 1000);
+    // It can't read this one. The camera has one look at it, however long it stays.
+    item.moduleRead = false;
+    CHECK(runCamera(power, now, item, false, 500) == 0);
+    const uint64_t on = runCamera(power, now, item, false, 3600000);
+    CHECK(on >= 7900 && on <= 8100);
+    // A photo wakes it, even so.
+    CHECK(runCamera(power, now, item, true, 6000) == 6000);
+    CHECK(runCamera(power, now, item, false, 6000) == 0);
+  }
+  {
+    // A lid doesn't wake it.
+    CameraPower power;
+    CameraPower::Scene lid = item;
+    lid.leftThere = true;
+    CHECK(runCamera(power, now, lid, false, 60000) == 0);
+    // Something that keeps coming and going can't keep it on for more than about a quarter of the time.
+    uint64_t on = 0;
+    for (int i = 0; i < 600; i++) {
+      on += runCamera(power, now, item, false, 5000);
+      on += runCamera(power, now, idle, false, 300);
+    }
+    CHECK(on < 600 * 5300 * .27);
+    CHECK(power.resting());
+  }
+  {
+    // A photo that never ends stops as well.
+    CameraPower power;
+    CHECK(runCamera(power, now, idle, true, 60000) <= 30010);
+    CHECK(power.resting());
+    runCamera(power, now, idle, false, 60000);
+    CHECK(!power.resting() && power.update(now, idle, true));
+  }
+  {
+    // The camera read it, so it stops soon after.
+    CameraPower power;
+    CameraPower::Scene alone = item;
+    alone.module = false;
+    CHECK(runCamera(power, now, alone, false, 1000) == 1000);  // no module to wait for
+    power.cameraRead(now);
+    const uint64_t on = runCamera(power, now, alone, false, 20000);
+    CHECK(on >= 2400 && on <= 2600);
+    // The next item gets a look of its own.
+    alone.present = false;
+    runCamera(power, now, alone, false, 500);
+    alone.present = true;
+    CHECK(runCamera(power, now, alone, false, 2000) == 2000);
+  }
+  {
+    // With nothing else connected, it looks now and then.
+    CameraPower power;
+    const uint64_t on = runCamera(power, now, {}, false, 3600000);
+    CHECK(on >= 3600000 * .22 && on <= 3600000 * .26);
+  }
+}
+
 int main(int argc, char **argv) {
   testBarcodes(argc > 1 ? argv[1] : "../shared/barcode-vectors.tsv");
   testDropsReadsWithNoItem();
@@ -504,6 +581,7 @@ int main(int argc, char **argv) {
   testCameraReads();
   testModuleText();
   testTwoReaders();
+  testCameraPower();
   testPhotoCountdown();
   testAtTheCan();
   testWifiHelp();

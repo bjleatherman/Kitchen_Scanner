@@ -8,6 +8,7 @@
 #include <atomic>
 #include <exception>
 
+#include "camera.h"
 #include "decode.h"
 
 namespace camera_reader {
@@ -127,9 +128,9 @@ void runUnpacking(void *) {
   Picture *p = nullptr;
   while (wanted) {
     if (!p && xQueueReceive(unused, &p, pdMS_TO_TICKS(100)) != pdTRUE) continue;
-    camera_fb_t *frame = esp_camera_fb_get();
-    if (!frame) {
-      delay(100);
+    camera_fb_t *frame = camera::frame(200);
+    if (!frame) {  // asleep, most of the time
+      delay(20);
       continue;
     }
     taken++;
