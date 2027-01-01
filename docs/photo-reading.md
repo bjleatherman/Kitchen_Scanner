@@ -1,7 +1,7 @@
 # Reading photos of unknown items
 
 1. A scan's barcode isn't in Kroger or the backup databases, or [no barcode could be read](#when-the-barcode-cant-be-read).
-2. The scanner gives two rising beeps and all 8 lights turn amber. They go out one by one, about 5 seconds in total. **Turn the front of the package to the camera.**
+2. The scanner gives a doorbell sound with a higher third note, and all 8 lights turn amber. They go out one by one, about 5 seconds in total. **Turn the front of the package to the camera.**
 3. The lights turn white. **Hold still.** A flash and a double click mean the photo is taken.
 4. An AI reads the brand, product, flavor, size and anything else useful.
 5. The site shows it all in a form. You correct it, then put it on your list or search Kroger for it. Nothing is bought or listed before that. The details are remembered for that barcode.

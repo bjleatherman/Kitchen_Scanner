@@ -1,6 +1,6 @@
 #pragma once
 
-// Turns on continuous autofocus in an OV5640 camera. Other cameras have fixed focus and are
+// Autofocus for an OV5640 camera. Other cameras have fixed focus and are
 // left alone. UNTESTED on a real camera.
 namespace focus {
 
@@ -8,14 +8,22 @@ namespace focus {
 void begin();
 // Lets go of the lens, which otherwise keeps drawing power, before the camera sleeps.
 void sleep();
-// Starts focusing again once the camera is awake.
+// Once the camera is awake: checks that the focusing program still answers.
 void wake();
-// Focuses once on what's in the middle and then holds still, for a photo. wake() goes back to
-// focusing all the time, which can be halfway through a search when a photo is taken.
+// Focuses once on what's in the middle, then holds the lens still. Takes up to 5 seconds.
 void once();
 // Lets the lens go back to far away.
 void release();
-// True when the picture is as sharp as it will get: focused, or a lens that doesn't move.
+// Moves the lens, from 0 for far away to 255 for closest. False if it didn't answer.
+bool moveTo(int step);
+// Remembers, also without power, which position was sharpest at a distance.
+void learn(int mm, float step);
+// The position for a distance, and how many distances that's based on. With none it's a guess.
+int stepAt(int mm);
+int measured();
+// Says whether it focused on something.
+bool locked();
+// True when there's nothing to wait for: it focused, or can't.
 bool done();
 // For the monitor: what the lens is doing now, or "fixed".
 const char *state();

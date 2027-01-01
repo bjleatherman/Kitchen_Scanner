@@ -1090,7 +1090,7 @@ export const PairingCode: FC<{ code: string; minutes: number; scanners: number }
       <canvas id="qr" role="img" aria-label="QR code for the scanner" />
       <strong>Hold this up to the scanner's camera</strong>
       <small>About 8 inches (20 cm) away. It beeps when it has read the code.</small>
-      <small>Amber lights and two low beeps mean it couldn't connect. Check the Wi-Fi name and password, then show it the new code.</small>
+      <small>Amber lights and a doorbell sound mean it couldn't connect. Check the Wi-Fi name and password, then show it the new code.</small>
       <button type="button" id="edit-wifi" class="button quiet">Change Wi-Fi details</button>
     </div>
     <p class="waiting" data-paired={String(scanners)} hidden><span class="spinner" />Waiting for your scanner. This page moves on by itself.</p>

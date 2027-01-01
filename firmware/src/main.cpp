@@ -80,8 +80,8 @@ void setup() {
   feedback::begin();
   delay(2000);  // time for the computer to notice the port, so the first lines are not lost
   firmware_version::print();
-  // Shows whether the lights and buzzer are wired up: green, amber with two beeps, then red
-  // with a long beep.
+  // Shows whether the lights and buzzer are wired up: green, amber, then red, each
+  // with its own sound.
   Serial.println("Testing the lights and buzzer");
   for (const auto event : {feedback::Event::Added, feedback::Event::NeedsYou, feedback::Event::Failed}) {
     feedback::show(event);
@@ -139,7 +139,10 @@ void loop() {
   usual.presentMm = CLOSE_MM;
   usual.photoAfterMs = photoWait();  // the scanner module can turn up, or go quiet, at any time
   gate.configure(usual);
-  if (hasDistance && distance::read(mm)) gate.onDistance(millis(), mm);
+  if (hasDistance && distance::read(mm)) {
+    camera::setDistance(mm);
+    gate.onDistance(millis(), mm);
+  }
   gate.tick(millis());
   if (!gate.itemPresent()) readers.nothingClose();
   camera::setAwake(power.update(
@@ -174,8 +177,8 @@ void loop() {
     lastReport = millis();
   }
   feedback::setBase(!working             ? feedback::Base::Broken
-                    : gate.itemPresent() ? feedback::Base::ItemSeen
-                                         : feedback::Base::Ready);
+                    : gate.itemPresent() || camera::testing() ? feedback::Base::ItemSeen
+                                                              : feedback::Base::Ready);
   showProgress(gate, millis(), true);
   feedback::update();
   preview::update(lastRead);
@@ -233,7 +236,7 @@ constexpr uint64_t WAKE_WITHIN_MS = 5000;
 // The countdown is over, and the camera is focusing on the front of the package under white lights.
 static bool shooting = false;
 static uint64_t shootingSince = 0;
-constexpr uint64_t FOCUS_WITHIN_MS = 3500;
+constexpr uint64_t FOCUS_WITHIN_MS = 5500;
 static bool counting() { return turning.running() || shooting; }
 constexpr uint64_t NO_SHAKES_AFTER_READ_MS = 3000;  // moving a scanned item away can look like shaking
 
@@ -266,6 +269,7 @@ static uint64_t nowMs() { return esp_timer_get_time() / 1000; }
 
 static void stopTurning() {
   turning.cancel();
+  if (waking.due || shooting) feedback::setTurn(-1);
   waking.due = shooting = false;
   turningScan.clear();
   free(barcodeSide.jpeg);
@@ -358,6 +362,7 @@ static void startPhoto(const char *reason, PhotoCountdown::Why why = PhotoCountd
     startTurning("", why);  // the camera wakes up during the countdown
   } else {
     waking = {true, why, nowMs()};
+    feedback::setTurn(0);  // white at once, to show that the press was noticed: hold still
   }
 }
 
@@ -370,6 +375,7 @@ static void continueWaking() {
     if (!barcodeSide.jpeg) {
       Serial.println(cameraPower.resting() ? "Called off: the camera is resting, because it has been on a lot."
                                            : "Called off: the camera didn't give a picture.");
+      feedback::setTurn(-1);
       feedback::show(Event::Failed);
       return;
     }
@@ -378,6 +384,7 @@ static void continueWaking() {
 }
 
 static void onDistance(int mm) {
+  camera::setDistance(mm);
   gate.onDistance(nowMs(), mm);
   turning.onDistance(nowMs(), mm);
   if (shakes.update(nowMs(), mm)) shaken = true;
@@ -388,7 +395,14 @@ static void watchButtons() {
   const auto pressed = boot.update(nowMs(), digitalRead(PIN_BOOT_BUTTON) == LOW);
   if (pressed == ButtonPress::Press::Long) saved::restartIntoSetup("");
   // Nothing may be connected here, which looks like a button that is never pressed.
+  const bool wasDown = photo.down();
   const auto pressedPhoto = photo.update(nowMs(), digitalRead(PIN_PHOTO_BUTTON) == LOW);
+  if (photo.down() && !wasDown) Serial.println("Photo button pressed.");
+  static bool warned = false;
+  if (!photo.ready() && !warned && nowMs() > 5000) {
+    warned = true;
+    Serial.println("The photo button looks pressed all the time, so it's ignored. Check its wires, or give it a quarter turn.");
+  }
   if (pressedPhoto == ButtonPress::Press::Long) ESP.restart();
   const bool letGo = pressedPhoto == ButtonPress::Press::Short;
   if (letGo && photo.heldFor() >= HOLD_FOR_SETUP_MS) saved::restartIntoSetup("");
@@ -533,7 +547,7 @@ void loop() {
   const bool canRead = sensorWorking;
 #endif
   feedback::setBase(!canRead || uploader::refused() ? feedback::Base::Broken
-                    : gate.itemPresent() && !gate.leftThere(nowMs()) ? feedback::Base::ItemSeen
+                    : camera::testing() || (gate.itemPresent() && !gate.leftThere(nowMs())) ? feedback::Base::ItemSeen
                     : WiFi.status() != WL_CONNECTED       ? feedback::Base::Connecting
                                                           : feedback::Base::Ready);
 #ifdef CAMERA_READER

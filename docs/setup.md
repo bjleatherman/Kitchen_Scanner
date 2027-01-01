@@ -93,7 +93,7 @@ The same build goes on every scanner. Its lights blink blue until it is set up:
 1. On your phone, open the site, then Settings, then **Add a scanner**. Enter your Wi-Fi name and password. The page puts them in a QR code with a pairing code, without sending them to the site.
 2. Hold the phone about 20 cm in front of the scanner's camera, or its scanner module. It beeps, joins your Wi-Fi and pairs. The page moves on by itself. Without the scanner module, this can take 15 seconds, because the camera only looks now and then.
 
-Amber lights and two low beeps mean it couldn't connect. Fix the details and show it the new code. To try the same code again, take the phone away for 3 seconds first.
+Amber lights and a doorbell sound mean it couldn't connect. Fix the details and show it the new code. To try the same code again, take the phone away for 3 seconds first.
 
 **If it won't read the code,** choose **Type a code instead** on that page. Join the Wi-Fi network called **Kitchen Scanner** and fill in the page that opens. The scanner tries the Wi-Fi and the code while you wait, and says what to fix if either is wrong.
 

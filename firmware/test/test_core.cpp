@@ -10,6 +10,7 @@
 #include "button_press.h"
 #include "camera_power.h"
 #include "camera_reads.h"
+#include "lens_curve.h"
 #include "module_text.h"
 #include "photo_countdown.h"
 #include "scan_gate.h"
@@ -568,6 +569,25 @@ static void testCameraPower() {
   }
 }
 
+static void testLensCurve() {
+  LensCurve curve;
+  CHECK(curve.stepAt(50) == 255 && curve.stepAt(100) == 175 && curve.stepAt(1000) < 40);  // the guess
+  curve.add(100, 140);
+  CHECK(curve.stepAt(100) == 140 && curve.stepAt(200) < 90);
+  // Two points from a lens with 20 + 10000 / mm give all the others.
+  curve.add(250, 60);
+  curve.add(105, 20 + 10000 / 105.f);  // takes the place of the first
+  CHECK(curve.count == 2);
+  for (const int mm : {50, 70, 150, 350}) CHECK(std::abs(curve.stepAt(mm) - (20 + 10000 / mm)) <= 1);
+  for (const int mm : {40, 400, 600, 900}) curve.add(mm, 20 + 10000.f / mm);
+  CHECK(curve.count == LensCurve::MOST);
+
+  const int steps[] = {0, 40, 80, 120, 160};
+  const unsigned long between[] = {10, 20, 90, 90, 20}, end[] = {90, 40, 20, 10, 10}, flat[] = {5, 5, 5, 5, 5};
+  CHECK(std::abs(sharpestStep(steps, between, 5) - 100) < 1);
+  CHECK(sharpestStep(steps, end, 5) == 0 && sharpestStep(steps, flat, 5) == 0);
+}
+
 int main(int argc, char **argv) {
   testBarcodes(argc > 1 ? argv[1] : "../shared/barcode-vectors.tsv");
   testDropsReadsWithNoItem();
@@ -582,6 +602,7 @@ int main(int argc, char **argv) {
   testModuleText();
   testTwoReaders();
   testCameraPower();
+  testLensCurve();
   testPhotoCountdown();
   testAtTheCan();
   testWifiHelp();

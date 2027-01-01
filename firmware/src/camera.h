@@ -24,7 +24,10 @@ void setAwake(bool awake);
 bool awake();
 // True when it has been awake long enough for a good photo.
 bool settled();
-// Focuses once on what's held up now, and then holds the lens still. settled() is true again when
+// Call with every reading of the distance sensor, or -1 when it sees nothing. The lens follows it.
+// Without these, an OV5640 searches for the focus by itself, which takes up to 5 seconds.
+void setDistance(int mm);
+// Focuses on what's held up now, and then holds the lens still. settled() is true again when
 // that's done, or has taken too long. The next take() ends it.
 void focusForPhoto();
 // For the monitor: what to do when a key is pressed. See docs/camera-reader.md.

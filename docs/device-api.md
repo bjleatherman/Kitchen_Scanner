@@ -26,11 +26,11 @@ Answers `{ "token": "64 hex characters" }`, or `400` if the code is wrong, used 
 
 | `result` | Meaning | Lights |
 | --- | --- | --- |
-| `added` | In the Kroger cart, or on your own list | Green |
+| `added` | In the Kroger cart, or on your own list | Green, four quick rising notes |
 | `repeat` | Same barcode within the cooldown | White flash |
-| `needs_you` | Waiting on the site, including when Kroger gave no clear answer | Amber, two low beeps. If `want_photo` is true, the countdown below instead |
-| `queued` | Kroger is down; the site has the scan and retries by itself | Purple |
-| `failed` | Not added; the site says why | Red, one long low beep |
+| `needs_you` | Waiting on the site, including when Kroger gave no clear answer | Amber, a doorbell sound. If `want_photo` is true, the countdown below instead |
+| `queued` | Kroger is down; the site has the scan and retries by itself | Purple, one beep |
+| `failed` | Not added; the site says why | Red, three falling low notes |
 
 Sending the same `scan_id` again returns the first result and never adds twice. The board retries after no answer, `401`, `403`, `429` and `5xx`, and drops a scan on any other error.
 
