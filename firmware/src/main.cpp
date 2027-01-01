@@ -19,6 +19,7 @@
 #include "saved.h"
 #include "scan_gate.h"
 #include "scanner.h"
+#include "screen.h"
 #include "setup_portal.h"
 #include "shake_check.h"
 #include "two_readers.h"
@@ -67,6 +68,30 @@ class ReadTimer {
 };
 #endif
 
+#if defined(CAMERA_READER) || !defined(BENCH_SCANNER_ONLY)
+// What every build shows on the debug screen.
+static ScreenInfo screenInfo(const char *state, bool hasDistance, int mm, const CameraPower &power) {
+  ScreenInfo info;
+  info.state = state;
+  info.wifi = WiFi.status() == WL_CONNECTED;
+  if (info.wifi) {
+    info.signal = WiFi.RSSI();
+    info.address = WiFi.localIP().toString().c_str();
+  }
+  info.hasDistance = hasDistance;
+  info.mm = mm;
+  info.module = scanner::connected();
+  info.camera = !camera::ready() ? "none" : camera::awake() ? "on" : power.resting() ? "resting" : "asleep";
+  info.lens = focus::position();
+#ifdef CAMERA_READER
+  info.sharpness = camera_reader::status().sharpness;
+#endif
+  const std::string version = firmware_version::FOR_SITE;
+  info.version = version.substr(0, version.find(' '));
+  return info;
+}
+#endif
+
 #if defined(BENCH_SCANNER_ONLY) && defined(CAMERA_READER)
 
 // Prints every read and shows the camera's view on a phone. Never joins your Wi-Fi.
@@ -80,6 +105,7 @@ void setup() {
   feedback::begin();
   delay(2000);  // time for the computer to notice the port, so the first lines are not lost
   firmware_version::print();
+  screen::begin();
   // Shows whether the lights and buzzer are wired up: green, amber, then red, each
   // with its own sound.
   Serial.println("Testing the lights and buzzer");
@@ -182,6 +208,14 @@ void loop() {
   showProgress(gate, millis(), true);
   feedback::update();
   preview::update(lastRead);
+  if (gate.itemPresent() || camera::testing()) screen::wake();
+  if (screen::wantsText()) {
+    ScreenInfo info = screenInfo(camera::testing() ? "Focus test" : gate.itemPresent() ? "Something is close" : "Ready (bench)",
+                                 hasDistance, mm, power);
+    info.code = lastRead;
+    screen::show(info.lines(millis()));
+  }
+  screen::update();
   delay(1);
 }
 
@@ -240,21 +274,25 @@ constexpr uint64_t FOCUS_WITHIN_MS = 5500;
 static bool counting() { return turning.running() || shooting; }
 constexpr uint64_t NO_SHAKES_AFTER_READ_MS = 3000;  // moving a scanned item away can look like shaking
 
+// For the debug screen.
+static std::string lastCode, lastResult;
+static int lastMm = ScanGate::NOTHING;
+
 #ifdef CAMERA_READER
 static CameraReads cameraReads;
 static TwoReaders readers;
 static bool hasDistance = false;
 static ScanGate::Config gateSettings;  // as set on the site
+#endif
 static const char *nameOf(Event event) {
   switch (event) {
     case Event::Added: return "added";
-    case Event::Repeat: return "ignored, scanned a moment ago";
+    case Event::Repeat: return "ignored, just scanned";
     case Event::NeedsYou: return "needs you on the site";
-    case Event::Saved: return "saved, will be sent again later";
+    case Event::Saved: return "saved, sent later";
     default: return "failed";
   }
 }
-#endif
 
 #ifdef CAMERA_READER
 // The camera needs longer to read a barcode, so wait longer before calling it unreadable.
@@ -342,6 +380,8 @@ static void onCode(const std::string &raw) {
       feedback::update();
       lastScan = uploader::submit(gtin, {}, photoOnlyScan);
       if (lastScan.empty()) feedback::show(Event::Failed);
+      lastCode = gtin;
+      lastResult = lastScan.empty() ? "Too many waiting" : "Sending...";
       photoOnlyScan.clear();
       break;
     }
@@ -384,6 +424,7 @@ static void continueWaking() {
 }
 
 static void onDistance(int mm) {
+  lastMm = mm;
   camera::setDistance(mm);
   gate.onDistance(nowMs(), mm);
   turning.onDistance(nowMs(), mm);
@@ -406,6 +447,7 @@ static void watchButtons() {
   if (pressedPhoto == ButtonPress::Press::Long) ESP.restart();
   const bool letGo = pressedPhoto == ButtonPress::Press::Short;
   if (letGo && photo.heldFor() >= HOLD_FOR_SETUP_MS) saved::restartIntoSetup("");
+  if (photo.down() || letGo || pressed == ButtonPress::Press::Short) screen::wake();
   if (letGo || pressed == ButtonPress::Press::Short) startPhoto("the button was pressed");
 }
 
@@ -415,6 +457,7 @@ void setup() {
   pinMode(PIN_BOOT_BUTTON, INPUT_PULLUP);
   pinMode(PIN_PHOTO_BUTTON, INPUT_PULLUP);
   feedback::begin();
+  screen::begin();
 
   std::string problem;
   const bool asked = saved::takeSetupRequest(problem);
@@ -531,6 +574,7 @@ void loop() {
   }
   uploader::Result result;
   if (uploader::nextResult(result)) {
+    lastResult = result.wantsPhoto ? "unknown item" : nameOf(result.event);
 #ifdef CAMERA_READER
     Serial.printf("Site: %s%s\n", nameOf(result.event), result.wantsPhoto ? ", and it wants a photo of the front" : "");
 #endif
@@ -553,6 +597,28 @@ void loop() {
 #ifdef CAMERA_READER
   showProgress(gate, nowMs(), false);
 #endif
+  if (gate.itemPresent() || counting() || waking.due || camera::testing()) screen::wake();
+  if (screen::wantsText()) {
+#ifdef CAMERA_READER
+    const bool distanceWorks = hasDistance;
+#else
+    const bool distanceWorks = sensorWorking;
+#endif
+    const char *state = uploader::refused()                ? "Removed from site"
+                        : !canRead                         ? "Can't read barcodes"
+                        : camera::testing()                ? "Focus test"
+                        : shooting || waking.due           ? "Photo: hold still"
+                        : counting()                       ? "Turn the front here"
+                        : gate.leftThere(nowMs())          ? "Ignoring: not moving"
+                        : gate.itemPresent()               ? "Something is close"
+                                                           : "Ready";
+    ScreenInfo info = screenInfo(state, distanceWorks, lastMm, cameraPower);
+    info.code = lastCode;
+    info.result = lastResult;
+    info.waiting = uploader::waiting();
+    screen::show(info.lines(nowMs()));
+  }
+  screen::update();
   feedback::update();
   delay(1);
 }

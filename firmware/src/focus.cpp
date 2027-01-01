@@ -5,6 +5,8 @@
 #include <esp_camera.h>
 #include <ov5640_af_firmware.h>
 
+#include <atomic>
+
 #include "lens_curve.h"
 
 // From the camera driver, which does not declare it publicly. Its public set_reg() reads before
@@ -26,6 +28,7 @@ constexpr uint8_t IDLE = 0x70, FOCUSED = 0x10, STARTING = 0x7F;
 sensor_t *sensor = nullptr;
 bool working = false;  // the chip's focusing program answers. Whether there is a lens to move is another matter
 LensCurve curve;
+std::atomic<int> lastStep{-1};  // the debug screen reads it from another task
 
 bool write(uint16_t reg, uint8_t value) { return SCCB_Write16(sensor->slv_addr, reg, value) == 0; }
 
@@ -94,6 +97,7 @@ void sleep() {
 }
 
 void once() {
+  lastStep = -1;
   if (working && !command(SINGLE)) complain("Autofocus didn't answer.");
 }
 
@@ -106,8 +110,12 @@ void wake() {
 }
 
 bool moveTo(int step) {
-  return working && write(PARAMETER_4 - 1, 0) && write(PARAMETER_4, step) && command(SET_LENS) && waitFor(ACK, 0, 500);
+  const bool moved = working && write(PARAMETER_4 - 1, 0) && write(PARAMETER_4, step) && command(SET_LENS) && waitFor(ACK, 0, 500);
+  lastStep = moved ? step : -1;
+  return moved;
 }
+
+int position() { return lastStep; }
 
 void learn(int mm, float step) {
   curve.add(mm, step);

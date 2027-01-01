@@ -16,6 +16,8 @@ void once();
 void release();
 // Moves the lens, from 0 for far away to 255 for closest. False if it didn't answer.
 bool moveTo(int step);
+// Where it was last moved to, or -1 if it can't be, or an autofocus search moved it.
+int position();
 // Remembers, also without power, which position was sharpest at a distance.
 void learn(int mm, float step);
 // The position for a distance, and how many distances that's based on. With none it's a guess.
