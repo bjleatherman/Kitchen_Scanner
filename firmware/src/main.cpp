@@ -132,7 +132,9 @@ void setup() {
 }
 
 void loop() {
-  camera::answerMonitor(firmware_version::answerMonitor());
+  const char key = firmware_version::answerMonitor();
+  camera::answerMonitor(key);
+  scanner::answerMonitor(key);
   static uint32_t lastReport = 0, lastPictures = 0;
   static std::string lastRead;
   static ReadTimer timer;
@@ -486,7 +488,9 @@ void setup() {
 }
 
 void loop() {
-  camera::answerMonitor(firmware_version::answerMonitor());
+  const char key = firmware_version::answerMonitor();
+  camera::answerMonitor(key);
+  scanner::answerMonitor(key);
   watchButtons();
 
 #ifdef CAMERA_READER
