@@ -14,6 +14,8 @@ class TwoReaders {
   }
   // False while the module keeps reading the item it has just read.
   bool isNew(const std::string &gtin) const { return !readThisOne_ || gtin != last_; }
+  // Whether the module has read the item that's there now.
+  bool moduleHasRead() const { return readThisOne_; }
   void nothingClose() { readThisOne_ = false; }
 
   // A picture takes a while to search, so its read can arrive when the next item is already there.

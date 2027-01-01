@@ -3,6 +3,9 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <esp_camera.h>
+#include <esp_timer.h>
+
+#include <atomic>
 
 #include "focus.h"
 
@@ -23,6 +26,80 @@ void prepare(sensor_t *sensor) {
 
 bool working = false;
 String why;  // the reason it did not start
+
+std::atomic<bool> needed{false}, isAwake{false}, goodForPhoto{false};
+std::atomic<int64_t> awakeSince{0};  // microseconds since start
+SemaphoreHandle_t taking;            // only one task at a time may wait for a picture
+
+// Sensor standby, from the OV3660's and OV5640's data sheets. Everything set in it is kept. On this board
+// people measured an OV5640 go from 104 mA to 1.4 mA:
+// https://forum.seeedstudio.com/t/xiao-esp32s3-sense-camera-sleep-current/271258
+constexpr int SYSTEM = 0x3008, STANDBY = 0x40;
+
+bool canSleep() {
+  const uint16_t pid = esp_camera_sensor_get()->id.PID;
+  return pid == OV3660_PID || pid == OV5640_PID;
+}
+
+bool setStandby(bool standby) {
+  if (!canSleep()) return true;  // said once, in begin()
+  sensor_t *sensor = esp_camera_sensor_get();
+  sensor->set_reg(sensor, SYSTEM, STANDBY, standby ? STANDBY : 0);
+  const int now = sensor->get_reg(sensor, SYSTEM, 0xFF);
+  return now >= 0 && bool(now & STANDBY) == standby;
+}
+
+// Pictures from before it slept would otherwise come first.
+void throwAwayOld() {
+  while (esp_camera_available_frames()) {
+    camera_fb_t *old = esp_camera_fb_get();
+    if (!old) return;
+    esp_camera_fb_return(old);
+  }
+}
+
+void wakeUp() {
+  xSemaphoreTake(taking, portMAX_DELAY);
+  throwAwayOld();
+  xSemaphoreGive(taking);
+  if (!setStandby(false)) Serial.println("The camera didn't answer when woken up.");
+  awakeSince = esp_timer_get_time();
+  isAwake = true;
+  Serial.println("Camera on.");
+  focus::wake();
+}
+
+void goToSleep() {
+  static int64_t total = 0;
+  goodForPhoto = false;
+  isAwake = false;
+  focus::sleep();
+  if (!setStandby(true)) {
+    Serial.println("WARNING: the camera did not go to sleep, so it stays warm. Unplug the board if it gets hot.");
+  }
+  const int64_t now = esp_timer_get_time();
+  total += now - awakeSince;
+  Serial.printf("Camera off, after %.1f s. On for %.0f%% of the time since the start.\n", (now - awakeSince) / 1e6, total * 100.0 / now);
+}
+
+// In a task of its own, because the lens can take a while to answer.
+void runPower(void *) {
+  constexpr int64_t SETTLE_US = 800 * 1000, LONGEST_FOCUS_US = 2500 * 1000;
+  awakeSince = 0;  // counts the start, when it was on too
+  goToSleep();
+  while (true) {
+    if (needed != isAwake) needed ? wakeUp() : goToSleep();
+    if (isAwake && !goodForPhoto) {
+      const int64_t since = esp_timer_get_time() - awakeSince;
+      // The first pictures after sleeping can have odd colors.
+      if (since > LONGEST_FOCUS_US || (since > SETTLE_US && focus::done())) {
+        goodForPhoto = true;
+        Serial.printf("Camera ready for photos after %.1f s, focus %s.\n", since / 1e6, focus::state());
+      }
+    }
+    delay(20);
+  }
+}
 
 String text(const char *format, ...) {
   char line[120];
@@ -116,7 +193,10 @@ bool begin() {
   if (working) {
     Serial.printf("Camera found, sensor 0x%x\n", esp_camera_sensor_get()->id.PID);
     prepare(esp_camera_sensor_get());
+    if (!canSleep()) Serial.println("This kind of camera can't be put to sleep, so it stays warm.");
     focus::begin();
+    taking = xSemaphoreCreateMutex();
+    xTaskCreatePinnedToCore(runPower, "camera power", 6 * 1024, nullptr, 1, nullptr, 0);
   } else {
     why = text("Camera failed to start: %s\n", esp_err_to_name(error));
 #ifdef BENCH_SCANNER_ONLY
@@ -130,10 +210,29 @@ bool begin() {
 bool ready() { return working; }
 const char *problem() { return why.c_str(); }
 
+void setAwake(bool awake) { needed = awake; }
+bool awake() { return isAwake; }
+bool settled() { return goodForPhoto; }
+
+camera_fb_t *frame(uint32_t waitMs) {
+  if (!working) return nullptr;
+  camera_fb_t *found = nullptr;
+  xSemaphoreTake(taking, portMAX_DELAY);
+  for (const uint32_t start = millis(); isAwake && !found && millis() - start < waitMs; delay(2)) {
+    if (!esp_camera_available_frames()) continue;  // the driver would wait for 4 seconds
+    found = esp_camera_fb_get();
+    if (found && found->timestamp.tv_sec * 1000000LL + found->timestamp.tv_usec < awakeSince) {
+      esp_camera_fb_return(found);  // begun before it slept
+      found = nullptr;
+    }
+  }
+  xSemaphoreGive(taking);
+  return found;
+}
+
 Photo take() {
   Photo photo;
-  if (!working) return photo;
-  camera_fb_t *frame = esp_camera_fb_get();
+  camera_fb_t *frame = camera::frame(1500);
   if (!frame) return photo;
   photo.jpeg = static_cast<uint8_t *>(ps_malloc(frame->len));
   if (photo.jpeg) {
