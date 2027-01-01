@@ -84,7 +84,7 @@ pio run -e bench -t upload && pio device monitor
 pio run -e camera -t upload && pio device monitor
 ```
 
-The monitor says `Scanner module found.` within a few seconds if the module is wired up. The Waveshare Module (D) needs no setup: its factory settings are UART, 9600 baud and continuous mode, and the firmware shortens its pause between reads each time it starts. Its lights go off and on together with the light strip: after 45 seconds without an item, the firmware switches it to a mode in which it doesn't look. That needs the distance sensor. If its ring still lights up, or stays on, press **b** in the monitor to try its sense mode instead. If its settings were changed, scan the factory reset code in its manual.
+The monitor says `Scanner module found.` within a few seconds if the module is wired up. The Waveshare Module (D) needs no setup: its factory settings are UART, 9600 baud and continuous mode, and the firmware shortens its pause between reads each time it starts. Its lights go off and on together with the light strip: after 45 seconds without an item, the firmware switches it to sense mode, in which it only looks when the light in front of it changes. That needs the distance sensor. If its settings were changed, scan the factory reset code in its manual.
 
 The `device` build reads with the module only.
 

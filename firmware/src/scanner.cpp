@@ -13,19 +13,17 @@ namespace {
 // again after a power cut. The answer also shows that the module is there.
 constexpr uint8_t SHORT_PAUSE[] = {0x7E, 0x00, 0x08, 0x01, 0x00, 0x05, 0x03, 0xBB, 0x0F};
 // Its blue light is on for as long as it's looking. In continuous mode that's always. In sense mode it
-// looks when the light in front of it changes, and maybe also after each command, so the ring blips.
-// In command mode it waits to be told, which never happens here. Waveshare's manual for the Module (D)
-// leaves that one out. It's in the manual of the GROW GM861S, which takes the same commands.
+// only looks when the light in front of it changes, and for a moment after each command. The command
+// mode of similar modules (1 instead of 3) doesn't work: its light stayed on.
 constexpr uint8_t CONTINUOUS[] = {0x7E, 0x00, 0x08, 0x01, 0x00, 0x00, 0x02, 0x54, 0xDB};
 constexpr uint8_t SENSE[] = {0x7E, 0x00, 0x08, 0x01, 0x00, 0x00, 0x03, 0x44, 0xFA};
-constexpr uint8_t ON_COMMAND[] = {0x7E, 0x00, 0x08, 0x01, 0x00, 0x00, 0x01, 0x64, 0xB8};
 constexpr uint32_t BETWEEN_COMMANDS_MS = 100;
 constexpr uint32_t ASK_EVERY_MS = 2000, ASK_AGAIN_MS = 15000, GONE_AFTER_MS = 40000;
 
 ModuleText incoming;
 bool there = false;
 uint32_t heardAt = 0, askedAt = 0, modeAt = 0;
-bool awake = true, senseWhileResting = false;
+bool awake = true;
 int modeDue = 0;  // how many more times to send the mode, in case one gets lost
 
 void heard() {
@@ -38,7 +36,7 @@ void heard() {
 }
 
 void sendMode() {
-  Serial1.write(awake ? CONTINUOUS : senseWhileResting ? SENSE : ON_COMMAND, sizeof CONTINUOUS);
+  Serial1.write(awake ? CONTINUOUS : SENSE, sizeof CONTINUOUS);
   modeAt = millis();
   modeDue--;
 }
@@ -85,14 +83,6 @@ void setAwake(bool on) {
   // Waking up can't wait: something is being held up.
   if (on && there) sendMode();
   if (there) Serial.println(on ? "Scanner module looking." : "Scanner module resting, lights off.");
-}
-
-void answerMonitor(char key) {
-  if (key != 'b' && key != 'B') return;
-  senseWhileResting = !senseWhileResting;
-  if (!awake) modeDue = 1;
-  Serial.println(senseWhileResting ? "Scanner module rests in sense mode: it looks when the light changes."
-                                   : "Scanner module rests in command mode: it doesn't look at all.");
 }
 
 bool connected() { return there; }
