@@ -257,6 +257,7 @@ void sendPhoto(const std::string &scanId, camera::Photo photo) {
 }
 
 bool nextResult(Result &result) { return xQueueReceive(results, &result, 0) == pdTRUE; }
+int waiting() { return uxQueueMessagesWaiting(jobs); }
 bool refused() { return tokenRefused; }
 bool newSettings(Settings &s) { return xQueueReceive(settingsBox, &s, 0) == pdTRUE; }
 

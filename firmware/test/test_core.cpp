@@ -14,6 +14,7 @@
 #include "module_text.h"
 #include "photo_countdown.h"
 #include "scan_gate.h"
+#include "screen_text.h"
 #include "setup_code.h"
 #include "shake_check.h"
 #include "two_readers.h"
@@ -588,6 +589,25 @@ static void testLensCurve() {
   CHECK(sharpestStep(steps, end, 5) == 0 && sharpestStep(steps, flat, 5) == 0);
 }
 
+void testScreenText() {
+  ScreenInfo info;
+  info.state = "Ready";
+  auto lines = info.lines(0);
+  CHECK(lines[0] == "Ready" && lines[1] == "No Wi-Fi" && lines[2] == "No distance sensor" && lines[5] == "No barcode yet");
+  info = {"Something is close", true, -100, true, 1234, true, "resting", 255, 99999, "00012345678905", "needs you on the site", 0, "192.168.100.200", "a1075d3b+"};
+  CHECK(info.lines(0)[7] == "Firmware a1075d3b+" && info.lines(4000)[7] == "192.168.100.200");
+  for (const uint64_t now : {0, 4000}) {
+    for (const auto &line : info.lines(now)) CHECK(line.size() <= ScreenText::COLUMNS);
+  }
+  info.waiting = 24;
+  CHECK(info.lines(0)[7] == "24 waiting to send");
+
+  ScreenText::Dots dots;
+  ScreenText::draw({"", "A", std::string(100, '~'), "\xff"}, dots);
+  CHECK(dots[0] == 0xFF && dots[128] == 0 && dots[129] == SMALL_FONT['A' - 32][0]);
+  CHECK(dots[2 * 128 + 127] == 0 && dots[3 * 128 + 1] == SMALL_FONT['?' - 32][0] && dots[4 * 128 + 1] == 0);
+}
+
 int main(int argc, char **argv) {
   testBarcodes(argc > 1 ? argv[1] : "../shared/barcode-vectors.tsv");
   testDropsReadsWithNoItem();
@@ -603,6 +623,7 @@ int main(int argc, char **argv) {
   testTwoReaders();
   testCameraPower();
   testLensCurve();
+  testScreenText();
   testPhotoCountdown();
   testAtTheCan();
   testWifiHelp();

@@ -17,6 +17,7 @@
 #include "firmware_version.h"
 #include "saved.h"
 #include "scanner.h"
+#include "screen.h"
 #include "setup_code.h"
 #include "setup_page.h"
 #include "uploader.h"
@@ -292,6 +293,11 @@ void run(const std::string &why) {
       feedback::setBase(now == Step::Form ? feedback::Base::Setup : feedback::Base::Connecting);
       shown = now;
     }
+    if (screen::wantsText()) {
+      screen::show({now == Step::Form ? "Setup" : now == Step::Done ? "Setup done" : "Joining your Wi-Fi", "", "On your phone, join",
+                    "Wi-Fi Kitchen Scanner", "or show the site's", "QR code.", "", WiFi.softAPIP().toString().c_str()});
+    }
+    screen::update();
     feedback::update();
     // Give the phone time to hear the good news, even if it dropped off for a moment.
     if (now == Step::Done && millis() - doneAt > (doneSeen ? 2000 : 15000)) break;

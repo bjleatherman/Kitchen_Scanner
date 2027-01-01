@@ -109,11 +109,14 @@ SITE_URL=http://192.168.1.20:8787 pio run -e local -t upload
 | --- | --- |
 | Scanner TX, RX | D1, D3 |
 | Distance sensor (VL53L4CX) SDA, SCL, GPIO | D4, D5, D0 |
+| Debug screen (SSD1306, 128 x 64, I2C), optional: SDA, SCL | D4, D5, next to the distance sensor's |
 | Photo button, optional: one side to the pin, the other to GND | D2 |
 | Buzzer | D6 |
 | Light strip data | D7 |
 
 Pins are set in `firmware/include/config.h`.
+
+**The debug screen** also needs 3V3 and GND. Go by the labels on its pins: some makes have GND and VCC the other way around, and swapping them can destroy the screen. The scanner finds it within about a second of being plugged in, and carries on when it's pulled out. It shows what the scanner is doing, the Wi-Fi signal, the distance, the scanner module and camera, the lens position and sharpness, the last barcode and what became of it, and the firmware and address in turn. It goes dark after 10 minutes without use, because these screens wear out, and lights up when something comes close.
 
 ## Automatic deploys
 

@@ -37,6 +37,9 @@ struct Settings {
   bool sound = true;
   uint32_t turnMs = 5000;  // see photo_countdown.h
 };
+// How many scans and photos haven't been sent yet, apart from the one being sent now.
+int waiting();
+
 // True when the site no longer accepts this scanner, for example because it was removed.
 bool refused();
 

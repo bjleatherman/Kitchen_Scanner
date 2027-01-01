@@ -42,6 +42,7 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] The first photo after the camera wakes up is sharp, with normal colors.
 - [ ] The scanner module and the camera don't add the same item twice.
 - [ ] `present_mm` (120) suits the real mounting, and nothing in the can sets it off.
+- [ ] The debug screen appears when it's plugged in while the scanner runs, and the scanner keeps working when it's pulled out. Plugging it in doesn't restart the board.
 - [ ] The distance sensor gives good readings very close up and on shiny packages. An untrusted reading counts as nothing there.
 - [ ] Photos are sharp at that distance.
 - [ ] Setup mode: the page opens by itself on iPhone and Android, and pairing works.
