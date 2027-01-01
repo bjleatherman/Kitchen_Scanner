@@ -37,7 +37,7 @@ The code follows third-party copies of Kroger's documentation.
 - [ ] The monitor says `Scanner module found.`, which needs both of its data wires.
 - [ ] The scanner's light, which is on all the time in continuous mode, doesn't bother anyone. Its manual has a "Sense mode" code that starts it when the light in view changes.
 - [ ] The OV5640 camera says `Autofocus is on`, its photos aren't mirrored or upside down, and its `Camera on` and `Camera off` lines match what you do. It's cool after an hour idle, and only warm after 10 items in a row, without a heat sink. Tune `camera_power.h`.
-- [ ] The focus test (**f** in the monitor) says the lens moves.
+- [ ] The focus test (**f** in the monitor) says the lens moves. After testing at 10 and 25 cm, photos are sharp from 5 to 35 cm.
 - [ ] The settings against lines help (**n** in the monitor turns them off and on). Compare dark pictures.
 - [ ] The first photo after the camera wakes up is sharp, with normal colors.
 - [ ] The scanner module and the camera don't add the same item twice.

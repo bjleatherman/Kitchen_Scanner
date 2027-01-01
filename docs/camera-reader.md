@@ -97,14 +97,16 @@ Point the light strip at the package and keep it out of the camera's view. Block
 
 These keys work in the monitor of every camera build:
 
-- **f** tests the focus. Hold something with print on it still, about 15 cm away. It compares the sharpness with the lens set for far away and after focusing, and says whether the lens moves. If it never does, the lens is stuck or the camera has no autofocus.
+- **f** tests the focus. Put something with print on it straight in front of the camera and keep it still for 20 seconds. The lens goes to seven positions, then tries the camera's own autofocus. The monitor gives the sharpness of each, and an address on your home network with the pictures, and a button to test again. Anyone on your Wi-Fi can open that page. It closes after 10 minutes without use.
 - **n** turns the settings against vertical lines in an OV5640's pictures off, and on again, to compare. They start on. They come from Linux's driver and the maker's notes, and haven't been seen working on this camera yet.
 
-Before each photo of the front, the lights stay white while an OV5640 focuses once and then holds its lens still, for up to 3.5 seconds. Keep the package still until the double click. The monitor says `Focused for the photo after 1.3 s, focus locked`, and how hard the sensor had to work for light. A gain over 8 means it was too dark, so the picture is grainy.
+**With the distance sensor, the lens goes straight to the position for the measured distance,** with no searching. The positions are guesses until you run the focus test with something at about 10 cm, and again at about 25 cm. The board remembers the results, also after an update. The item has to be in front of both the camera and the sensor.
+
+Without the sensor, the camera searches by itself, which can take 5 seconds. Keep the package still while the lights are white, until the double click. The monitor says where the lens went, and how hard the sensor had to work for light. A gain over 8 means it was too dark, so the picture is grainy.
 
 ## If nothing reads
 
-With an autofocus OV5640 camera, the monitor says `focus searching` or `focus locked`. Hold the package still until it locks. A heat sink still helps, if you have one.
+With an autofocus OV5640 camera, run the focus test, **f** in the monitor. A heat sink still helps, if you have one.
 
 Other cameras say `focus fixed`, probably set for things farther away. A UPC needs its thinnest bars to stay separate in the picture.
 

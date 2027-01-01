@@ -9,6 +9,8 @@
 
 #include "camera_reader.h"
 #include "focus.h"
+#include "lens_curve.h"
+#include "test_page.h"
 
 namespace camera {
 namespace {
@@ -68,6 +70,8 @@ bool working = false;
 String why;  // the reason it did not start
 
 std::atomic<bool> needed{false}, isAwake{false}, goodForPhoto{false}, photoFocus{false}, photoDone{false}, focusTest{false};
+std::atomic<bool> hasDistance{false};
+std::atomic<int> distanceMm{-1};
 std::atomic<int64_t> awakeSince{0};  // microseconds since start
 SemaphoreHandle_t taking;            // only one task at a time may wait for a picture
 
@@ -122,30 +126,65 @@ void goToSleep() {
   Serial.printf("Camera off, after %.1f s. On for %.0f%% of the time since the start.\n", (now - awakeSince) / 1e6, total * 100.0 / now);
 }
 
+constexpr int64_t LENS_STEADY_US = 120 * 1000, SETTLE_US = 800 * 1000, LONGEST_FOCUS_US = 5000 * 1000;
+
 #ifdef CAMERA_READER
-// Shows whether the lens moves at all: a picture with it let go, set for far away, and one after focusing.
+// Takes a picture at each of several lens positions and one with autofocus, and puts them on a page.
 void testFocus() {
+  constexpr int STEPS[] = {0, 40, 80, 120, 160, 200, 255}, COUNT = sizeof STEPS / sizeof *STEPS;
+  constexpr uint32_t SHARP_ENOUGH = 15;  // a guess. Blurry pictures have come out at 0 to 2
   const auto measure = [] {
+    // The first one may have begun before the lens moved. The third one starting means the second is measured.
     const uint32_t from = camera_reader::status().taken;
-    for (const uint32_t start = millis(); camera_reader::status().taken < from + 4 && millis() - start < 6000;) delay(20);
+    for (const uint32_t start = millis(); camera_reader::status().taken < from + 3 && millis() - start < 4000;) delay(10);
     return camera_reader::status().sharpness;
   };
-  Serial.println("FOCUS TEST: hold something with print on it still, about 15 cm away.");
-  delay(1500);
+  Serial.println("FOCUS TEST: put something with print on it straight in front of the camera, and keep it still for 20 seconds.");
+  test_page::start();
+  delay(2000);
+  int answered = 0, closest = INT_MAX, farthest = 0;
+  unsigned long sharpness[COUNT];
+  for (int i = 0; i < COUNT; i++) {
+    const int step = STEPS[i], mm = distanceMm;
+    if (mm > 0) closest = min(closest, mm), farthest = max(farthest, mm);
+    const bool ok = focus::moveTo(step);
+    answered += ok;
+    delay(150);
+    const uint32_t sharp = sharpness[i] = measure();
+    Serial.printf("FOCUS TEST: lens at %3d: sharpness %lu%s\n", step, sharp, ok ? "" : ", but the lens didn't answer");
+    test_page::add("Lens at " + String(step), sharp, take());
+  }
+  const uint32_t bestSharp = *std::max_element(sharpness, sharpness + COUNT), worstSharp = *std::min_element(sharpness, sharpness + COUNT);
+  const float best = sharpestStep(STEPS, sharpness, COUNT);
+  const int mm = (closest + farthest) / 2;
+  const bool knowsDistance = farthest > 0 && farthest - closest < 30 && mm >= 30 && mm <= 600;
   focus::release();
-  delay(500);
-  const uint32_t away = measure();
+  const uint32_t start = millis();
   focus::once();
-  for (const uint32_t start = millis(); !focus::done() && millis() - start < 4000;) delay(20);
-  const bool locked = focus::done();
-  const uint32_t close = measure();
-  Serial.printf("FOCUS TEST: sharpness %lu with the lens set for far away, %lu after focusing. Focus %s.\n", away, close,
-                locked ? "locked" : "did not lock");
-  const bool moves = close * 2 > away * 3 || away * 2 > close * 3;
-  Serial.println(moves ? "FOCUS TEST: the lens moves."
-                       : "FOCUS TEST: no clear difference. Try again in better light. If that stays so, the lens is stuck, or this camera has no autofocus.");
+  while (!focus::done() && millis() - start < LONGEST_FOCUS_US / 1000) delay(20);
+  const bool locked = focus::locked();
+  const float took = (millis() - start) / 1000.0f;
+  const uint32_t own = measure();
+  Serial.printf("FOCUS TEST: autofocus: sharpness %lu, %s after %.1f s\n", own, locked ? "locked" : "NOT locked", took);
+  test_page::add(locked ? "Autofocus" : "Autofocus (did not lock)", own, take());
+
+  String verdict;
+  if (!answered) {
+    verdict = "The camera's focusing program doesn't answer, so this says nothing about the lens.";
+  } else if (bestSharp < SHARP_ENOUGH) {
+    verdict = "Every picture is blurry. Try again with more light and bigger print. If that stays so, the lens doesn't move.";
+  } else if (bestSharp < worstSharp * 3 / 2) {
+    verdict = "The lens position makes no difference, so the lens probably doesn't move.";
+  } else if (!knowsDistance) {
+    verdict = "The lens moves, and " + String(best, 0) + " was sharpest. The distance sensor didn't see the item steadily, so nothing was saved.";
+  } else {
+    focus::learn(mm, best);
+    verdict = "The lens moves. Saved: " + String(best, 0) + " is sharpest at " + String(mm / 10.0, 1) + " cm. ";
+    verdict += focus::measured() > 1 ? "It now knows enough to set the focus by distance." : "Now test again at another distance, such as 10 or 25 cm.";
+  }
+  Serial.printf("FOCUS TEST: %s\n", verdict.c_str());
+  test_page::finish(verdict.c_str());
   printLight();
-  focus::wake();
   focusTest = false;
 }
 #else
@@ -157,34 +196,72 @@ void testFocus() {
 
 // In a task of its own, because the lens can take a while to answer.
 void runPower(void *) {
-  constexpr int64_t SETTLE_US = 800 * 1000, LONGEST_FOCUS_US = 2500 * 1000;
   awakeSince = 0;  // counts the start, when it was on too
   goToSleep();
+  int64_t searchingSince = 0;  // when the lens was last told to focus
+  bool forPhoto = false;
+  [[maybe_unused]] uint32_t sharpest = 0;
+  int lensAt = -1;
+  int64_t movedAt = 0;
   while (true) {
-    if (needed != isAwake) needed ? wakeUp() : goToSleep();
-    static int64_t searchingSince = 0;  // only counts for a photo
-    if (!isAwake) searchingSince = 0, photoDone = false;
-    if (isAwake && focusTest) testFocus();
-    if (isAwake && photoDone.exchange(false) && searchingSince) {
-      searchingSince = 0;
-      focus::wake();
+    if (needed != isAwake) {
+      needed ? wakeUp() : goToSleep();
+      searchingSince = awakeSince;
+      forPhoto = false;
+      lensAt = -1;
+      if (isAwake && !hasDistance) focus::once();
     }
-    if (isAwake && photoFocus.exchange(false)) {
-      goodForPhoto = false;
+    if (isAwake && focusTest) {
+      testFocus();
       searchingSince = esp_timer_get_time();
-      focus::once();
+      lensAt = -1;
     }
-    if (isAwake && !goodForPhoto) {
-      const int64_t since = esp_timer_get_time() - (searchingSince ? searchingSince : awakeSince.load());
-      // The first pictures after sleeping can have odd colors.
-      if (since > LONGEST_FOCUS_US || (since > SETTLE_US && focus::done())) {
-        const bool locked = focus::done();
-        goodForPhoto = true;
-        Serial.printf("%s after %.1f s, focus %s%s.\n", searchingSince ? "Focused for the photo" : "Camera ready", since / 1e6,
-                      focus::state(), locked ? "" : " (it didn't find anything sharp in time)");
-        printLight();
+    if (photoDone.exchange(false)) forPhoto = false;
+    if (isAwake && photoFocus) {
+      goodForPhoto = false;
+      forPhoto = true;
+      photoFocus = false;
+      searchingSince = esp_timer_get_time();
+      if (!hasDistance) focus::once();
+    }
+    if (isAwake && hasDistance && !(forPhoto && goodForPhoto)) {
+      const int mm = distanceMm;
+      // With nothing in view it stays where it was, or starts at 15 cm.
+      const int step = mm > 0 && mm < 1000 ? focus::stepAt(max(mm, 40)) : lensAt < 0 ? focus::stepAt(150) : lensAt;
+      if (lensAt < 0 || abs(step - lensAt) >= 6) {
+        focus::moveTo(step);
+        lensAt = step;
+        movedAt = esp_timer_get_time();
       }
     }
+    const int64_t since = esp_timer_get_time() - searchingSince;
+    const bool warm = esp_timer_get_time() - awakeSince > SETTLE_US;
+    const bool focused = hasDistance ? esp_timer_get_time() - movedAt > LENS_STEADY_US : focus::done() && since > SETTLE_US;
+    // The first pictures after sleeping can have odd colors.
+    if (isAwake && !goodForPhoto && (since > LONGEST_FOCUS_US || (warm && focused))) {
+      Serial.printf("%s after %.1f s, ", forPhoto ? "Focused for the photo" : "Camera ready", since / 1e6);
+      if (hasDistance) {
+        Serial.printf("lens at %d for %d mm%s.\n", lensAt, distanceMm.load(), focus::measured() ? "" : ", a guess until the focus test has run");
+      } else {
+        Serial.printf("focus %s.\n", focus::state());
+        if (!focus::done()) focus::moveTo(focus::stepAt(150));
+      }
+      printLight();
+      goodForPhoto = true;
+      sharpest = 0;
+    }
+#ifdef CAMERA_READER
+    // Focuses again when what it sees has become much less sharp, because the item has moved.
+    if (isAwake && !hasDistance && goodForPhoto && !forPhoto && since > LONGEST_FOCUS_US / 2) {
+      const uint32_t sharp = camera_reader::status().sharpness;
+      sharpest = max(sharpest, sharp);
+      if (sharp * 2 < sharpest || (!focus::locked() && since > LONGEST_FOCUS_US)) {
+        searchingSince = esp_timer_get_time();
+        sharpest = 0;
+        focus::once();
+      }
+    }
+#endif
     delay(20);
   }
 }
@@ -301,6 +378,11 @@ const char *problem() { return why.c_str(); }
 
 void setAwake(bool awake) { needed = awake; }
 bool awake() { return isAwake; }
+void setDistance(int mm) {
+  distanceMm = mm;
+  hasDistance = true;
+}
+
 bool settled() { return goodForPhoto && !photoFocus; }
 void focusForPhoto() { photoFocus = true; }
 bool testing() { return focusTest; }

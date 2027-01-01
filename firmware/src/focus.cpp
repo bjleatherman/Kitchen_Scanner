@@ -1,8 +1,11 @@
 #include "focus.h"
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include <esp_camera.h>
 #include <ov5640_af_firmware.h>
+
+#include "lens_curve.h"
 
 // From the camera driver, which does not declare it publicly. Its public set_reg() reads before
 // every write, which would more than double the loading time.
@@ -17,11 +20,12 @@ constexpr uint16_t MCU_RESET = 0x3000;
 constexpr uint16_t COMMAND = 0x3022, ACK = 0x3023, PARAMETER_4 = 0x3028;
 constexpr uint16_t STATE = 0x3029;
 constexpr uint16_t PROGRAM = 0x8000;
-constexpr uint8_t RELEASE = 0x08, SINGLE = 0x03, CONTINUOUS = 0x04;
-constexpr uint8_t IDLE = 0x70, FOCUSED = 0x10, SEARCHING = 0x00, STARTING = 0x7F;
+constexpr uint8_t SINGLE = 0x03, RELEASE = 0x08, SET_LENS = 0x1A;
+constexpr uint8_t IDLE = 0x70, FOCUSED = 0x10, STARTING = 0x7F;
 
 sensor_t *sensor = nullptr;
-bool working = false;
+bool working = false;  // the chip's focusing program answers. Whether there is a lens to move is another matter
+LensCurve curve;
 
 bool write(uint16_t reg, uint8_t value) { return SCCB_Write16(sensor->slv_addr, reg, value) == 0; }
 
@@ -43,9 +47,28 @@ bool load() {
   return write(STATE, STARTING) && write(MCU_RESET, 0) && waitFor(STATE, IDLE);
 }
 
-bool keepFocusing(uint32_t waitMs = 2000) {
-  return write(COMMAND, 0x01) && write(COMMAND, RELEASE) && waitFor(ACK, 0, waitMs) && write(ACK, 1) &&
-         write(COMMAND, CONTINUOUS) && waitFor(ACK, 0, waitMs);
+// The program clears COMMAND when it has understood one, and ACK once it's carried out. Focusing can
+// take 5 seconds, so nothing waits for that here.
+bool command(uint8_t what) {
+  return write(ACK, 1) && write(COMMAND, what) && waitFor(COMMAND, 0, 300);
+}
+
+void complain(const char *what) {
+  const auto get = [](uint16_t reg) { return sensor->get_reg(sensor, reg, 0xFF); };
+  Serial.printf("%s (state %02x, command %02x, answer %02x, reset %02x)\n", what, get(STATE), get(COMMAND), get(ACK), get(MCU_RESET));
+}
+
+bool start() {
+  if (!load()) {
+    complain("Autofocus: the program didn't start.");
+    return false;
+  }
+  // Clocks for the focusing parts, and the lens driver on. From the PinePhone's driver:
+  // https://github.com/CCF100/pinephone-linux/blob/master/media-ov5640-Implement-autofocus.patch
+  sensor->set_reg(sensor, 0x3004, 0x60, 0x60);
+  sensor->set_reg(sensor, 0x3005, 0x40, 0x40);
+  write(0x3606, 0x3F);
+  return true;
 }
 
 }  // namespace
@@ -53,36 +76,61 @@ bool keepFocusing(uint32_t waitMs = 2000) {
 void begin() {
   sensor = esp_camera_sensor_get();
   if (!sensor || sensor->id.PID != OV5640_PID) return;
-  working = load() && keepFocusing();
-  Serial.println(working ? "Autofocus is on" : "Autofocus did not start, so the focus stays where it is");
+  working = start();
+  Serial.println(working ? "Autofocus is on" : "Autofocus did not start. It will be tried again each time the camera wakes up.");
+  Preferences store;
+  store.begin("focus");
+  if (store.isKey("curve") && store.getBytesLength("curve") == sizeof curve) store.getBytes("curve", &curve, sizeof curve);
+  store.end();
 }
 
 void release() {
-  if (!working) return;
-  if (!write(ACK, 1) || !write(COMMAND, RELEASE) || !waitFor(ACK, 0, 200)) Serial.println("The lens didn't answer.");
+  if (working && !command(RELEASE)) complain("The lens didn't answer.");
 }
 
-void sleep() { release(); }
+void sleep() {
+  release();
+  if (working) waitFor(ACK, 0, 200);
+}
 
 void once() {
-  // Cleared first, so that the last search doesn't count as this one.
-  if (working) write(STATE, SEARCHING), write(ACK, 1), write(COMMAND, SINGLE);
+  if (working && !command(SINGLE)) complain("Autofocus didn't answer.");
 }
 
 void wake() {
-  if (!working || keepFocusing(300)) return;
-  // The program that focuses is kept while the camera sleeps, as far as its documents say.
-  Serial.println("Autofocus didn't wake up. Loading it again.");
-  working = load() && keepFocusing();
-  if (!working) Serial.println("Autofocus is off until the next restart.");
+  if (!sensor || sensor->id.PID != OV5640_PID) return;
+  if (!working || !command(RELEASE)) {
+    Serial.println("Loading the autofocus program again.");
+    working = start();
+  }
 }
 
-bool done() { return !working || sensor->get_reg(sensor, STATE, 0xFF) == FOCUSED; }
+bool moveTo(int step) {
+  return working && write(PARAMETER_4 - 1, 0) && write(PARAMETER_4, step) && command(SET_LENS) && waitFor(ACK, 0, 500);
+}
+
+void learn(int mm, float step) {
+  curve.add(mm, step);
+  Preferences store;
+  store.begin("focus");
+  store.putBytes("curve", &curve, sizeof curve);
+  store.end();
+}
+
+int stepAt(int mm) { return curve.stepAt(mm); }
+
+int measured() { return curve.count; }
+
+bool locked() {
+  return working && sensor->get_reg(sensor, ACK, 0xFF) == 0 && sensor->get_reg(sensor, STATE, 0xFF) == FOCUSED;
+}
+
+bool done() { return !working || locked(); }
 
 const char *state() {
   if (!sensor || sensor->id.PID != OV5640_PID) return "fixed";
-  if (!working) return "autofocus did not start";
-  return sensor->get_reg(sensor, STATE, 0xFF) == FOCUSED ? "locked" : "searching";
+  if (!working) return "not working, autofocus doesn't answer";
+  return locked() ? "locked" : "searching";
 }
 
 }  // namespace focus
