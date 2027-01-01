@@ -75,11 +75,11 @@ async function sendScan(c: Ctx, scan: { id: string; code: string | null; ageMs: 
 
 // Matches firmware/src/feedback.cpp.
 const RESULTS: Record<string, { color: string; light: string; meaning: string }> = {
-  added: { color: "#2ea043", light: "Green light", meaning: "In the cart, or on your own list" },
+  added: { color: "#2ea043", light: "Green light, four rising notes", meaning: "In the cart, or on your own list" },
   repeat: { color: "#d0d0d0", light: "White flash", meaning: "Same barcode within the cooldown, so it was ignored" },
-  needs_you: { color: "#f0a020", light: "Amber light, two low beeps", meaning: "Waiting for you on the Scans page" },
-  queued: { color: "#a050e0", light: "Purple light", meaning: "The site has it and will retry by itself" },
-  failed: { color: "#e03030", light: "Red light, one long low beep", meaning: "Not added" },
+  needs_you: { color: "#f0a020", light: "Amber light, doorbell sound", meaning: "Waiting for you on the Scans page" },
+  queued: { color: "#a050e0", light: "Purple light, one beep", meaning: "The site has it and will retry by itself" },
+  failed: { color: "#e03030", light: "Red light, three falling notes", meaning: "Not added" },
 };
 const PHOTO: Record<string, string> = {
   "204": "It also sent a photo.",

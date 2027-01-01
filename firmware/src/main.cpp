@@ -80,8 +80,8 @@ void setup() {
   feedback::begin();
   delay(2000);  // time for the computer to notice the port, so the first lines are not lost
   firmware_version::print();
-  // Shows whether the lights and buzzer are wired up: green, amber with two beeps, then red
-  // with a long beep.
+  // Shows whether the lights and buzzer are wired up: green, amber, then red, each
+  // with its own sound.
   Serial.println("Testing the lights and buzzer");
   for (const auto event : {feedback::Event::Added, feedback::Event::NeedsYou, feedback::Event::Failed}) {
     feedback::show(event);

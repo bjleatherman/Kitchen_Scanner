@@ -16,12 +16,12 @@ enum class Base {
 enum class Event {
   CodeRead,    // green flash, one short beep
   PhotoTaken,  // blue flash. In the camera builds, a longer one with a double click
-  Added,       // solid green for 2 seconds
+  Added,       // solid green for 2 seconds, four quick rising notes
   Repeat,      // white flash
-  NeedsYou,    // amber, two low beeps
-  Saved,       // purple: Wi-Fi or an outside service is down, it will be sent later
-  TurnAround,  // two rising beeps: turn the front of the package to the camera. setTurn() does the lights
-  Failed,      // red, one long low beep
+  NeedsYou,    // amber, a doorbell: high, then lower
+  Saved,       // purple: Wi-Fi or an outside service is down, it will be sent later. One soft beep
+  TurnAround,  // the doorbell and a third, higher note: turn the front of the package to the camera. setTurn() does the lights
+  Failed,      // red, three falling low notes
 };
 
 void begin();

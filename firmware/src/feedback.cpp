@@ -29,7 +29,7 @@ uint32_t idleSince = 0;
 int turn = -1;
 bool trouble = false;  // the last event was bad news
 
-Tone tones[3];
+Tone tones[5];  // the longest tune below
 int toneCount = 0, toneAt = 0;
 uint32_t toneStart = 0;
 
@@ -115,20 +115,26 @@ void show(Event event) {
 #else
     case Event::PhotoTaken: light(rgb(0, 40, 90), 150); break;
 #endif
-    case Event::Added: light(rgb(0, 70, 0), 2000); break;
+    case Event::Added:
+      light(rgb(0, 70, 0), 2000);
+      play({{2093, 90}, {2637, 90}, {3136, 90}, {4186, 200}});
+      break;
     case Event::Repeat: light(rgb(70, 70, 70), 200); break;
     case Event::NeedsYou:
       light(rgb(90, 45, 0), 2500);
-      play({{1200, 120}, {0, 80}, {1200, 120}});
+      play({{2637, 180}, {0, 30}, {2093, 320}});
       break;
-    case Event::Saved: light(rgb(50, 0, 70), 2000); break;
+    case Event::Saved:
+      light(rgb(50, 0, 70), 2000);
+      play({{2093, 150}});
+      break;
     case Event::TurnAround:
       light(rgb(90, 45, 0), 600);
-      play({{1500, 120}, {0, 60}, {2500, 160}});
+      play({{2637, 180}, {0, 30}, {2093, 250}, {0, 60}, {3136, 200}});
       break;
     case Event::Failed:
       light(rgb(100, 0, 0), 3000);
-      play({{700, 600}});
+      play({{1000, 180}, {0, 40}, {800, 180}, {0, 40}, {600, 500}});
       break;
   }
 }
